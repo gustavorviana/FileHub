@@ -4,18 +4,19 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+#if NET8_0_OR_GREATER
+using System.Runtime.CompilerServices;
+#endif
 
 namespace FileHub.Local
 {
     public class LocalDirectory : DirectoryEntry
     {
-        private DirectoryInfo _info;
-
         public override string Path { get; }
         public override DirectoryEntry Parent { get; }
 
-        public override DateTime CreationTimeUtc => RefreshInfo().CreationTimeUtc;
-        public override DateTime LastWriteTimeUtc => RefreshInfo().LastWriteTimeUtc;
+        public override DateTime CreationTimeUtc => new DirectoryInfo(Path).CreationTimeUtc;
+        public override DateTime LastWriteTimeUtc => new DirectoryInfo(Path).LastWriteTimeUtc;
 
         internal LocalDirectory(string path, string rootPath, DirectoryEntry parent)
             : base(GetDirectoryName(path), rootPath)
@@ -55,8 +56,24 @@ namespace FileHub.Local
 
                 throw new FileHubException($"Failed to create file \"{filePath}\".", ex);
             }
-            InvalidateInfo();
             return new LocalFile(this, head);
+        }
+
+        public override FileEntry CreateFile(string name, bool overwrite)
+        {
+            ThrowIfReadOnly();
+            if (overwrite)
+                DeleteIfExists(name);
+            return CreateFile(name);
+        }
+
+        public override FileEntry CreateFile(string name, byte[] bytes, FileWriteOptions options = null)
+        {
+            ThrowIfReadOnly();
+            if (bytes == null) throw new ArgumentNullException(nameof(bytes));
+            var file = CreateFile(name);
+            file.SetBytes(bytes, options);
+            return file;
         }
 
         public override bool TryOpenFile(string name, out FileEntry file)
@@ -82,6 +99,20 @@ namespace FileHub.Local
             return true;
         }
 
+        public override FileEntry OpenFile(string name, bool createIfNotExists)
+        {
+            var (head, rest) = SplitPath(name);
+            if (rest != null)
+                return OpenOrCreateChildDirectory(head, createIfNotExists).OpenFile(rest, createIfNotExists);
+
+            if (TryOpenFile(head, out var file))
+                return file;
+            if (createIfNotExists)
+                return CreateFile(head);
+
+            throw new FileNotFoundException($"The file \"{CombineChildPath(name)}\" was not found.");
+        }
+
         public override IEnumerable<FileEntry> GetFiles(string searchPattern = "*", FileListOffset offset = default, int? limit = null)
         {
             ValidatePaging(limit);
@@ -90,25 +121,30 @@ namespace FileHub.Local
 
         private IEnumerable<FileEntry> GetFilesIterator(string searchPattern, FileListOffset offset, int? limit)
         {
-            var dir = new DirectoryInfo(Path);
-            IEnumerable<FileInfo> files = dir.GetFiles(searchPattern, SearchOption.TopDirectoryOnly)
-                .OrderBy(f => f.Name, StringComparer.Ordinal)
-                .Where(f => !ShouldSkipLink(f));
+            foreach (var name in ListFileNames(searchPattern, offset, limit, CancellationToken.None))
+                yield return new LocalFile(this, name);
+        }
 
-            if (offset.IsNamed)
+        // One pass over the OS listing, shared by the sync and async
+        // enumerations: reparse points dropped, ordinal name order, then the
+        // offset/limit slice. The token is checked per OS entry so a cancel
+        // stops a long listing on a slow volume instead of waiting for the
+        // whole directory.
+        private List<string> ListFileNames(string searchPattern, FileListOffset offset, int? limit, CancellationToken cancellationToken)
+        {
+            var names = new List<string>();
+            foreach (var file in new DirectoryInfo(Path).EnumerateFiles(searchPattern, SearchOption.TopDirectoryOnly))
             {
-                files = files.Where(f => string.CompareOrdinal(f.Name, offset.Name) >= 0);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ShouldSkipLink(file)) continue;
+                if (offset.IsNamed && string.CompareOrdinal(file.Name, offset.Name) < 0) continue;
+                names.Add(file.Name);
             }
 
-            int skipped = 0;
-            int yielded = 0;
-            foreach (var f in files)
-            {
-                if (!offset.IsNamed && skipped < offset.Index) { skipped++; continue; }
-                if (limit.HasValue && yielded >= limit.Value) yield break;
-                yielded++;
-                yield return new LocalFile(this, f.Name);
-            }
+            names.Sort(StringComparer.Ordinal);
+            var start = offset.IsNamed ? 0 : Math.Min(offset.Index, names.Count);
+            var count = Math.Min(limit ?? int.MaxValue, names.Count - start);
+            return names.GetRange(start, count);
         }
 
         // === Directory operations ===
@@ -129,7 +165,6 @@ namespace FileHub.Local
                     throw new FileAlreadyExistsException(dirPath);
                 throw new FileHubException($"Failed to create directory \"{dirPath}\".", ex);
             }
-            InvalidateInfo();
             return BuildDirectoryChain(segments);
         }
 
@@ -155,85 +190,62 @@ namespace FileHub.Local
             return true;
         }
 
-        // Local filesystem ops are synchronous; the async surface wraps them.
-        public override Task<FileEntry> CreateFileAsync(string name, CancellationToken cancellationToken = default)
+        public override DirectoryEntry OpenDirectory(string name, bool createIfNotExists)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(CreateFile(name));
+            var (head, rest) = SplitPath(name);
+            var directory = OpenOrCreateChildDirectory(head, createIfNotExists);
+            return rest == null ? directory : directory.OpenDirectory(rest, createIfNotExists);
         }
 
-        public override Task<(FileEntry File, bool Exists)> TryOpenFileAsync(string name, CancellationToken cancellationToken = default)
+        protected override DirectoryEntry OpenOrCreateChildDirectory(string segment, bool createIfNotExists)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var exists = TryOpenFile(name, out var file);
-            return Task.FromResult((file, exists));
-        }
+            if (TryOpenDirectory(segment, out var directory))
+                return directory;
+            if (createIfNotExists)
+                return CreateDirectory(segment);
 
-        public override Task<DirectoryEntry> CreateDirectoryAsync(string name, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(CreateDirectory(name));
-        }
-
-        public override Task<(DirectoryEntry Directory, bool Exists)> TryOpenDirectoryAsync(string name, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var exists = TryOpenDirectory(name, out var directory);
-            return Task.FromResult((directory, exists));
-        }
-
-        public override Task<bool> FileExistsAsync(string name, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(FileExists(name));
-        }
-
-        public override Task<bool> DirectoryExistsAsync(string name, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(DirectoryExists(name));
-        }
-
-        public override Task DeleteAsync(bool recursive = false, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Delete(recursive);
-            return Task.CompletedTask;
-        }
-
-        public override Task DeleteAsync(string name, bool recursive = false, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            Delete(name, recursive);
-            return Task.CompletedTask;
-        }
-
-        public override Task<DirectoryEntry> RenameAsync(string newName, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(Rename(newName));
-        }
-
-        public override Task<DirectoryEntry> MoveToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(MoveTo(directory, name, overwrite));
-        }
-
-        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(CopyTo(directory, name, overwrite));
+            throw new DirectoryNotFoundException($"The directory \"{CombineChildPath(segment)}\" was not found.");
         }
 
         public override IEnumerable<DirectoryEntry> GetDirectories(string searchPattern = "*")
+            => GetDirectoriesIterator(searchPattern, default, null);
+
+        public override IEnumerable<DirectoryEntry> GetDirectories(string searchPattern, FileListOffset offset, int? limit = null)
         {
-            var dir = new DirectoryInfo(Path);
-            foreach (var d in dir.GetDirectories(searchPattern, SearchOption.TopDirectoryOnly))
+            ValidatePaging(limit);
+            return GetDirectoriesIterator(searchPattern, offset, limit);
+        }
+
+        private IEnumerable<DirectoryEntry> GetDirectoriesIterator(string searchPattern, FileListOffset offset, int? limit)
+        {
+            foreach (var path in ListDirectoryPaths(searchPattern, offset, limit, CancellationToken.None))
+                yield return new LocalDirectory(path, RootPath, this);
+        }
+
+        // OS order (no sort), with the base paging rules applied to the names
+        // so skipped entries never pay the LocalDirectory constructor's stat.
+        // The token is checked per OS entry, as in ListFileNames.
+        private List<string> ListDirectoryPaths(string searchPattern, FileListOffset offset, int? limit, CancellationToken cancellationToken)
+        {
+            var paths = new List<string>();
+            var skipped = 0;
+            foreach (var dir in new DirectoryInfo(Path).EnumerateDirectories(searchPattern, SearchOption.TopDirectoryOnly))
             {
-                if (ShouldSkipLink(d)) continue;
-                yield return new LocalDirectory(d.FullName, RootPath, this);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ShouldSkipLink(dir)) continue;
+                if (offset.IsNamed)
+                {
+                    if (string.CompareOrdinal(dir.Name, offset.Name) < 0) continue;
+                }
+                else if (skipped < offset.Index)
+                {
+                    skipped++;
+                    continue;
+                }
+                if (limit.HasValue && paths.Count >= limit.Value) break;
+                paths.Add(dir.FullName);
             }
+            return paths;
         }
 
         private LocalDirectory BuildDirectoryChain(string[] segments)
@@ -275,6 +287,8 @@ namespace FileHub.Local
 
         public override bool Exists() => Directory.Exists(Path);
 
+        public override bool Exists(string name) => FileExists(name) || DirectoryExists(name);
+
         public override void Delete(bool recursive = false)
         {
             ThrowIfReadOnly();
@@ -295,7 +309,6 @@ namespace FileHub.Local
                 // Never leak raw System.IO exceptions to callers.
                 throw new FileHubException($"Failed to delete directory \"{Path}\".", ex);
             }
-            InvalidateInfo();
         }
 
         public override void Delete(string name, bool recursive = false)
@@ -331,7 +344,13 @@ namespace FileHub.Local
                 // Never leak raw System.IO exceptions to callers.
                 throw new FileHubException($"Failed to delete \"{fullPath}\".", ex);
             }
-            InvalidateInfo();
+        }
+
+        public override void DeleteIfExists(string name)
+        {
+            ThrowIfReadOnly();
+            if (Exists(name))
+                Delete(name, recursive: false);
         }
 
         public override DirectoryEntry Rename(string newName)
@@ -371,63 +390,61 @@ namespace FileHub.Local
         public override DirectoryEntry MoveTo(DirectoryEntry directory, string name, bool overwrite = false)
         {
             ThrowIfReadOnly();
+            var (moved, parent, leaf) = TryMoveInPlace(directory, name);
+            if (moved != null)
+                return moved;
 
-            // Same-filesystem move: rename via Directory.Move (atomic) when the
-            // destination is a fresh name on the same volume. Directory.Move does
-            // NOT span volumes, so a cross-volume (or cross-driver, or merge-into-
-            // existing) destination falls back to copy + delete.
-            if (directory is LocalDirectory localDir)
+            var copied = CopyTo(parent, leaf, overwrite);
+            DeleteSourceAfterCopy(copied);
+            return copied;
+        }
+
+        private (DirectoryEntry Moved, DirectoryEntry Parent, string Name) TryMoveInPlace(DirectoryEntry directory, string name)
+        {
+            if (!(directory is LocalDirectory localDir))
+                return (null, directory, name);
+
+            if (NestedPath.HasSeparator(name))
             {
-                if (NestedPath.HasSeparator(name))
+                if (NestedPath.TrySplitLeaf(name, out var subPath, out var leaf))
+                    return TryMoveInPlace(localDir.CreateDirectory(subPath), leaf);
+                name = leaf;
+            }
+
+            PathUtil.ValidateLocalName(name);
+            var destPath = localDir.ResolveSafeChildPath(name);
+
+            // Moving onto the same physical path is a caller error — refuse it
+            // explicitly. Otherwise the copy+delete fallback would copy the
+            // directory onto itself and then delete the source (losing it, and
+            // an empty source outright). Mirrors File.Move's self-move refusal.
+            if (string.Equals(System.IO.Path.GetFullPath(Path), destPath, StringComparison.OrdinalIgnoreCase))
+                throw new FileAlreadyExistsException($"Cannot move directory \"{Path}\" onto itself.", Path);
+
+            // Moving a directory into one of its own descendants would make
+            // the copy+delete fallback recurse into the tree it is growing.
+            if (IsDescendantPath(destPath))
+                throw new FileHubException($"Cannot move directory \"{Path}\" into one of its descendants.");
+
+            if (!Directory.Exists(destPath) && !File.Exists(destPath))
+            {
+                try
                 {
-                    if (NestedPath.TrySplitLeaf(name, out var subPath, out var leaf))
-                        return MoveTo(localDir.CreateDirectory(subPath), leaf, overwrite);
-                    name = leaf;
+                    Directory.Move(Path, destPath);
+                    return (new LocalDirectory(destPath, localDir.RootPath, localDir), null, null);
                 }
-
-                PathUtil.ValidateLocalName(name);
-                var destPath = localDir.ResolveSafeChildPath(name);
-
-                // Moving onto the same physical path is a caller error — refuse it
-                // explicitly. Otherwise the copy+delete fallback would copy the
-                // directory onto itself and then delete the source (losing it, and
-                // an empty source outright). Mirrors File.Move's self-move refusal.
-                if (string.Equals(System.IO.Path.GetFullPath(Path), destPath, StringComparison.OrdinalIgnoreCase))
-                    throw new FileAlreadyExistsException($"Cannot move directory \"{Path}\" onto itself.", Path);
-
-                // Moving a directory into one of its own descendants would make
-                // the copy+delete fallback recurse into the tree it is growing.
-                if (IsDescendantPath(destPath))
-                    throw new FileHubException($"Cannot move directory \"{Path}\" into one of its descendants.");
-
-                // Only take the atomic path for a clean, non-existing target;
-                // merging into an existing directory keeps the copy+delete
-                // semantics callers already rely on.
-                if (!Directory.Exists(destPath) && !File.Exists(destPath))
+                catch (IOException)
                 {
-                    try
-                    {
-                        Directory.Move(Path, destPath);
-                        InvalidateInfo();
-                        return new LocalDirectory(destPath, localDir.RootPath, localDir);
-                    }
-                    catch (IOException)
-                    {
-                        // Cross-volume move is unsupported by Directory.Move —
-                        // fall through to copy + delete.
-                    }
+                    // Cross-volume move is unsupported by Directory.Move —
+                    // fall through to copy + delete.
                 }
             }
 
-            return MoveByCopyDelete(directory, name, overwrite);
+            return (null, localDir, name);
         }
 
-        // Copy the subtree, then delete the source. A delete failure rolls the
-        // copy back so no duplicate is left behind, and the raw System.IO error
-        // is translated before it reaches the caller.
-        private DirectoryEntry MoveByCopyDelete(DirectoryEntry directory, string name, bool overwrite)
+        private void DeleteSourceAfterCopy(DirectoryEntry copied)
         {
-            var copied = CopyTo(directory, name, overwrite);
             try
             {
                 Directory.Delete(Path, recursive: true);
@@ -438,26 +455,19 @@ namespace FileHub.Local
             }
             catch (Exception ex)
             {
-                try { copied.Delete(recursive: true); } catch { /* best effort rollback */ }
-                throw new FileHubException(
-                    $"Failed to move directory \"{Path}\" to \"{copied.Path}\"; the partial copy was rolled back.", ex);
+                throw new PartialMoveException(
+                    $"Directory was copied to \"{copied.Path}\" but the original at \"{Path}\" could not be fully deleted. " +
+                    "The move is partial — remove the source manually.",
+                    sourcePath: Path,
+                    destinationPath: copied.Path,
+                    innerException: ex);
             }
-            InvalidateInfo();
-            return copied;
         }
 
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false)
         {
             if (directory is LocalDirectory localDir)
-            {
-                var destPath = localDir.ResolveSafeChildPath(name);
-                // Copying onto the same physical path is a caller error.
-                if (string.Equals(System.IO.Path.GetFullPath(Path), destPath, StringComparison.OrdinalIgnoreCase))
-                    throw new FileAlreadyExistsException($"Cannot copy directory \"{Path}\" onto itself.", Path);
-                // Copying into a descendant would recurse into the growing tree.
-                if (IsDescendantPath(destPath))
-                    throw new FileHubException($"Cannot copy directory \"{Path}\" into one of its descendants.");
-            }
+                ThrowIfCopyIntoSelf(localDir, name);
 
             // overwrite: false must not clobber an existing destination — throw
             // before anything is copied. overwrite: true merges, replacing
@@ -470,6 +480,17 @@ namespace FileHub.Local
             return newDir;
         }
 
+        private void ThrowIfCopyIntoSelf(LocalDirectory destination, string name)
+        {
+            var destPath = destination.ResolveSafeChildPath(name);
+            // Copying onto the same physical path is a caller error.
+            if (string.Equals(System.IO.Path.GetFullPath(Path), destPath, StringComparison.OrdinalIgnoreCase))
+                throw new FileAlreadyExistsException($"Cannot copy directory \"{Path}\" onto itself.", Path);
+            // Copying into a descendant would recurse into the growing tree.
+            if (IsDescendantPath(destPath))
+                throw new FileHubException($"Cannot copy directory \"{Path}\" into one of its descendants.");
+        }
+
         // True when destFullPath lives strictly beneath this directory's own
         // path — used to reject move/copy of a directory into its own subtree.
         private bool IsDescendantPath(string destFullPath)
@@ -478,6 +499,173 @@ namespace FileHub.Local
             var sep = System.IO.Path.DirectorySeparatorChar;
             var sourceWithSep = source.EndsWith(sep.ToString()) ? source : source + sep;
             return destFullPath.StartsWith(sourceWithSep, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // === Async surface ===
+
+        public override Task<bool> ExistsAsync(CancellationToken cancellationToken = default)
+            => Task.Run(() => Exists(), cancellationToken);
+
+        public override Task<bool> ExistsAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() => Exists(name), cancellationToken);
+
+        public override Task<bool> FileExistsAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() => FileExists(name), cancellationToken);
+
+        public override Task<bool> DirectoryExistsAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() => DirectoryExists(name), cancellationToken);
+
+        public override Task<FileEntry> CreateFileAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() => CreateFile(name), cancellationToken);
+
+        public override Task<FileEntry> CreateFileAsync(string name, bool overwrite, CancellationToken cancellationToken = default)
+            => Task.Run(() => CreateFile(name, overwrite), cancellationToken);
+
+        public override Task<(FileEntry File, bool Exists)> TryOpenFileAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() =>
+            {
+                var exists = TryOpenFile(name, out var file);
+                return (file, exists);
+            }, cancellationToken);
+
+        public override Task<FileEntry> OpenFileAsync(string name, bool createIfNotExists, CancellationToken cancellationToken = default)
+            => Task.Run(() => OpenFile(name, createIfNotExists), cancellationToken);
+
+        public override Task<DirectoryEntry> CreateDirectoryAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() => CreateDirectory(name), cancellationToken);
+
+        public override Task<(DirectoryEntry Directory, bool Exists)> TryOpenDirectoryAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() =>
+            {
+                var exists = TryOpenDirectory(name, out var directory);
+                return (directory, exists);
+            }, cancellationToken);
+
+        public override Task<DirectoryEntry> OpenDirectoryAsync(string name, bool createIfNotExists, CancellationToken cancellationToken = default)
+            => Task.Run(() => OpenDirectory(name, createIfNotExists), cancellationToken);
+
+        protected override Task<DirectoryEntry> OpenOrCreateChildDirectoryAsync(string segment, bool createIfNotExists, CancellationToken cancellationToken = default)
+            => Task.Run(() => OpenOrCreateChildDirectory(segment, createIfNotExists), cancellationToken);
+
+        public override Task DeleteAsync(bool recursive = false, CancellationToken cancellationToken = default)
+            => Task.Run(() => Delete(recursive), cancellationToken);
+
+        public override Task DeleteAsync(string name, bool recursive = false, CancellationToken cancellationToken = default)
+            => Task.Run(() => Delete(name, recursive), cancellationToken);
+
+        public override Task DeleteIfExistsAsync(string name, CancellationToken cancellationToken = default)
+            => Task.Run(() => DeleteIfExists(name), cancellationToken);
+
+        public override Task<DirectoryEntry> RenameAsync(string newName, CancellationToken cancellationToken = default)
+            => Task.Run(() => Rename(newName), cancellationToken);
+
+        public override Task<DirectoryEntry> MoveToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
+        {
+            ThrowIfReadOnly();
+            return Task.Run(async () =>
+            {
+                var (moved, parent, leaf) = TryMoveInPlace(directory, name);
+                if (moved != null)
+                    return moved;
+
+                // Merge, cross-volume or cross-driver: stream the tree (the
+                // copy is cancellable between entries and chunks), then delete
+                // the source.
+                var copied = await CopyToAsync(parent, leaf, overwrite, cancellationToken).ConfigureAwait(false);
+
+                // Point of no return: the copy landed, so the source delete
+                // ignores the token and the move completes.
+                DeleteSourceAfterCopy(copied);
+                return copied;
+            }, cancellationToken);
+        }
+
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
+            => Task.Run(() =>
+            {
+                if (directory is LocalDirectory localDir)
+                    ThrowIfCopyIntoSelf(localDir, name);
+
+                // The base walk is cancellable between entries; each file goes
+                // through LocalFile.CopyToAsync (overlapped streams).
+                return base.CopyToAsync(directory, name, overwrite, cancellationToken);
+            }, cancellationToken);
+
+        // Listings are materialized on the pool — the OS enumeration, the sort
+        // and the slice (and, for directories, the per-child stat) never run on
+        // the caller's thread — then handed out with a token check per item.
+#if NET8_0_OR_GREATER
+        public override async IAsyncEnumerable<FileEntry> GetFilesAsync(
+            string searchPattern = "*",
+            FileListOffset offset = default,
+            int? limit = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            ValidatePaging(limit);
+            var names = await Task.Run(() => ListFileNames(searchPattern, offset, limit, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var name in names)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return new LocalFile(this, name);
+            }
+        }
+
+        public override IAsyncEnumerable<DirectoryEntry> GetDirectoriesAsync(
+            string searchPattern = "*",
+            CancellationToken cancellationToken = default)
+            => GetDirectoriesAsync(searchPattern, default, null, cancellationToken);
+
+        public override async IAsyncEnumerable<DirectoryEntry> GetDirectoriesAsync(
+            string searchPattern,
+            FileListOffset offset,
+            int? limit = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            ValidatePaging(limit);
+            var directories = await Task.Run(() => ListDirectories(searchPattern, offset, limit, cancellationToken), cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var directory in directories)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return directory;
+            }
+        }
+#else
+        public override Task<IEnumerable<FileEntry>> GetFilesAsync(string searchPattern = "*", FileListOffset offset = default, int? limit = null, CancellationToken cancellationToken = default)
+        {
+            ValidatePaging(limit);
+            // Materialized: a lazy sequence would put the I/O back on the enumerating thread.
+            return Task.Run<IEnumerable<FileEntry>>(
+                () => ListFileNames(searchPattern, offset, limit, cancellationToken)
+                    .Select(name => (FileEntry)new LocalFile(this, name))
+                    .ToList(),
+                cancellationToken);
+        }
+
+        public override Task<IEnumerable<DirectoryEntry>> GetDirectoriesAsync(string searchPattern = "*", CancellationToken cancellationToken = default)
+            => GetDirectoriesAsync(searchPattern, default, null, cancellationToken);
+
+        public override Task<IEnumerable<DirectoryEntry>> GetDirectoriesAsync(string searchPattern, FileListOffset offset, int? limit = null, CancellationToken cancellationToken = default)
+        {
+            ValidatePaging(limit);
+            return Task.Run<IEnumerable<DirectoryEntry>>(
+                () => ListDirectories(searchPattern, offset, limit, cancellationToken),
+                cancellationToken);
+        }
+#endif
+
+        // Builds the entries inside the pool hop: the LocalDirectory
+        // constructor stats the path.
+        private List<DirectoryEntry> ListDirectories(string searchPattern, FileListOffset offset, int? limit, CancellationToken cancellationToken)
+        {
+            var directories = new List<DirectoryEntry>();
+            foreach (var path in ListDirectoryPaths(searchPattern, offset, limit, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                directories.Add(new LocalDirectory(path, RootPath, this));
+            }
+            return directories;
         }
 
         // === Helpers ===
@@ -498,19 +686,6 @@ namespace FileHub.Local
         /// </summary>
         protected internal override string CombineChildPath(string name)
             => System.IO.Path.Combine(Path, name);
-
-        private DirectoryInfo RefreshInfo()
-        {
-            if (_info == null)
-                _info = new DirectoryInfo(Path);
-            _info.Refresh();
-            return _info;
-        }
-
-        private void InvalidateInfo()
-        {
-            _info = null;
-        }
 
         private static bool ShouldSkipLink(FileSystemInfo info)
         {

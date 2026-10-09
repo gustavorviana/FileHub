@@ -481,4 +481,171 @@ public class LocalFileTests
             () => src.CopyToAsync(root, "b.txt", progress: null, overwrite: false));
         Assert.Equal("old", root.OpenFile("b.txt").ReadAllText());
     }
+
+    // === Async copy / move: Local pipeline ===
+
+    [Fact]
+    public void CopyTo_NestedOntoItself_OverwriteTrue_Throws_AndKeepsFile()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("sub/a.txt");
+        file.SetText("keep");
+
+        Assert.Throws<FileAlreadyExistsException>(() => file.CopyTo(root, "sub/a.txt", overwrite: true));
+
+        Assert.Equal("keep", root.OpenFile("sub/a.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task CopyToAsync_NestedOntoItself_OverwriteTrue_Throws_AndKeepsFile()
+    {
+        // A nested name can still resolve to the source itself.
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("sub/a.txt");
+        file.SetText("keep");
+
+        await Assert.ThrowsAsync<FileAlreadyExistsException>(
+            () => file.CopyToAsync(root, "sub/a.txt", progress: null, overwrite: true));
+
+        Assert.Equal("keep", root.OpenFile("sub/a.txt").ReadAllText());
+    }
+
+    [Fact]
+    public void CopyTo_OverwriteOntoDirectory_Throws_AndKeepsDirectory()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        root.CreateDirectory("d");
+
+        Assert.Throws<FileHubException>(() => file.CopyTo(root, "d", overwrite: true));
+
+        Assert.True(root.DirectoryExists("d"));
+    }
+
+    [Fact]
+    public async Task CopyToAsync_OverwriteOntoDirectory_Throws_AndKeepsDirectory()
+    {
+        // A file must never replace a directory, not even an empty one.
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        root.CreateDirectory("d");
+
+        await Assert.ThrowsAsync<FileHubException>(() => file.CopyToAsync(root, "d", progress: null, overwrite: true));
+
+        Assert.True(root.DirectoryExists("d"));
+    }
+
+    [Fact]
+    public async Task CopyToAsync_CanceledBetweenChunks_LeavesNoPartialDestination()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.bin");
+        var payload = Payload(FileEntry.ReadBufferSize * 2 + 1);
+        file.SetBytes(payload);
+        using var cts = new CancellationTokenSource();
+        var progress = new CancelOnFirstReport(cts);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => file.CopyToAsync(root, "b.bin", progress, overwrite: false, cancellationToken: cts.Token));
+
+        // The token was observed before the second chunk.
+        Assert.Equal(1, progress.Reports);
+        Assert.False(root.FileExists("b.bin"));
+        Assert.Equal(payload, file.ReadAllBytes());
+    }
+
+    [Fact]
+    public async Task CopyToAsync_MissingSource_LeavesNoDestination()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        file.Delete();
+
+        await Assert.ThrowsAsync<FileHubException>(() => file.CopyToAsync(root, "b.txt"));
+
+        Assert.False(root.FileExists("b.txt"));
+    }
+
+    [Fact]
+    public void CopyTo_MissingSource_LeavesNoDestination()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        file.Delete();
+
+        Assert.Throws<FileHubException>(() => file.CopyTo(root, "b.txt"));
+
+        Assert.False(root.FileExists("b.txt"));
+    }
+
+    [Fact]
+    public void CopyTo_PreservesLastWriteTime()
+    {
+        // Sync and async copies share the same stream pipeline.
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        file.SetText("data");
+        var stamp = new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file.Path, stamp);
+
+        var copy = file.CopyTo(root, "b.txt");
+
+        Assert.Equal(stamp, copy.LastWriteTimeUtc);
+        Assert.Equal("data", copy.ReadAllText());
+    }
+
+    [Fact]
+    public async Task CopyToAsync_PreservesLastWriteTime()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        file.SetText("data");
+        var stamp = new DateTime(2020, 1, 2, 3, 4, 6, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file.Path, stamp);
+
+        var copy = await file.CopyToAsync(root, "b.txt");
+
+        Assert.Equal(stamp, copy.LastWriteTimeUtc);
+        Assert.Equal("data", copy.ReadAllText());
+    }
+
+    [Fact]
+    public async Task MoveToAsync_WithProgress_StreamsAndRemovesSource()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.bin");
+        var payload = Payload(FileEntry.ReadBufferSize * 2 + 1);
+        file.SetBytes(payload);
+        var progress = new ProgressCollector();
+
+        var moved = await file.MoveToAsync(root, "sub/b.bin", progress);
+
+        Assert.False(root.FileExists("a.bin"));
+        Assert.Equal(payload, moved.ReadAllBytes());
+        Assert.Equal(3, progress.Reports.Count);
+        Assert.Equal(payload.Length, progress.Reports[^1].BytesTransferred);
+    }
+
+    private sealed class CancelOnFirstReport : IProgress<TransferStatus>
+    {
+        private readonly CancellationTokenSource _cts;
+        public int Reports { get; private set; }
+        public CancelOnFirstReport(CancellationTokenSource cts) => _cts = cts;
+
+        public void Report(TransferStatus value)
+        {
+            Reports++;
+            _cts.Cancel();
+        }
+    }
 }

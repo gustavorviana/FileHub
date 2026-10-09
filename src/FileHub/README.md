@@ -16,9 +16,9 @@ dotnet add package FileHub
 ## What's in this package
 
 - The `IFileHub`, `DirectoryEntry`, `FileEntry` types and exceptions.
-- **Local driver** (`FileHub.Local.LocalFileHub`) — wraps `System.IO`.
+- **Local driver** (`FileHub.Local.LocalFileHub`) — wraps `System.IO`. Its `*Async` methods never block the calling (e.g. UI) thread: file-system calls run on the thread pool and streams use overlapped I/O.
 - **Memory driver** (`FileHub.Memory.MemoryFileHub`) — in-process, no I/O. Great for tests.
-- Sync + async on the same types. Async is the source of truth; sync delegates.
+- Sync + async on the same types. Async is the source of truth; sync delegates (the Local driver implements sync natively).
 - Sandboxed by default — every hub has a root. `..`, absolute paths and symlink escapes are rejected.
 - `AsReadOnly()` wrappers for files and directories.
 - Multi-targets `netstandard2.0;net8.0`. Zero external dependencies.

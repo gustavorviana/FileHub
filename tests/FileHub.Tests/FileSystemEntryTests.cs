@@ -93,6 +93,51 @@ public class FileSystemEntryTests
     }
 
     [Fact]
+    public async Task ReadAllTextAsync_CanceledMidRead_Throws()
+    {
+        // The token reaches ReadToEndAsync, so a cancel stops a long read
+        // between buffer refills instead of only being checked up front.
+        using var cts = new CancellationTokenSource();
+        var file = new StreamOnlyFile(() => new CancelOnFirstReadStream(new byte[64 * 1024], cts));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => file.ReadAllTextAsync(cts.Token));
+    }
+
+    private sealed class CancelOnFirstReadStream : MemoryStream
+    {
+        private readonly CancellationTokenSource _cts;
+
+        public CancelOnFirstReadStream(byte[] data, CancellationTokenSource cts) : base(data) => _cts = cts;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = base.ReadAsync(buffer, cancellationToken);
+            _cts.Cancel();
+            return read;
+        }
+    }
+
+    private sealed class StreamOnlyFile : FileEntry
+    {
+        private readonly Func<Stream> _open;
+
+        public StreamOnlyFile(Func<Stream> open) : base("fake.txt") => _open = open;
+
+        public override string Path => Name;
+        public override long Length => 0;
+        public override DirectoryEntry Parent => null!;
+        public override DateTime CreationTimeUtc => default;
+        public override DateTime LastWriteTimeUtc => default;
+        public override bool Exists() => true;
+        public override Stream GetReadStream() => _open();
+        public override Stream GetWriteStream(FileWriteOptions? options = null) => throw new NotSupportedException();
+        public override void Delete() => throw new NotSupportedException();
+        public override FileEntry Rename(string newName) => throw new NotSupportedException();
+        public override FileEntry MoveTo(DirectoryEntry directory, string name, IProgress<TransferStatus>? progress = null, bool overwrite = false)
+            => throw new NotSupportedException();
+    }
+
+    [Fact]
     public void Dispose_MarksEntryDisposed()
     {
         var root = NewRoot();

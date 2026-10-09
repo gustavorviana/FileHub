@@ -26,7 +26,7 @@
 ## What you get
 
 - **One API, many backends** — `IFileHub` → `DirectoryEntry` → `FileEntry`. Write the service once, run it against disk, memory, or the cloud.
-- **Sync + async on the same types** — async is the source of truth; sync delegates. Every call has a `CancellationToken` sibling.
+- **Sync + async on the same types** — async is the source of truth; sync delegates. Every call has a `CancellationToken` sibling. The Local driver implements sync natively, and its async calls never block the caller: file-system calls run on the thread pool and streams use overlapped I/O.
 - **Sandboxed by default** — every hub has a root. `..`, absolute paths, and symlink escapes are rejected at the boundary.
 - **Read-only on demand** — `dir.AsReadOnly()` / `file.AsReadOnly()` wraps anything and blocks writes at runtime.
 - **Nested paths everywhere** — `"a/b/c.txt"` works on every driver. `/` and `\` interchangeable. Trailing separators tolerated. Cloud drivers resolve the whole path in a single API call.
@@ -88,7 +88,7 @@ Full walkthrough: **[Quick Start wiki](FileHub.wiki/Quick-Start.md)**.
 
 | Driver | Package | Backend | Notes |
 |---|---|---|---|
-| **Local** | `FileHub` (core) | `System.IO.File` | Sandboxed to a root path. |
+| **Local** | `FileHub` (core) | `System.IO.File` | Sandboxed to a root path. `*Async` never blocks the calling (e.g. UI) thread. |
 | **Memory** | `FileHub` (core) | In-process | Zero-disk, zero-setup. Great for tests. |
 | **Amazon S3** | `FileHub.AmazonS3` | AWS S3 General Purpose buckets | Lazy stubs, single-PUT writes. Directory buckets not supported. |
 | **Oracle OCI** | `FileHub.OracleObjectStorage` | OCI Object Storage | Cost-optimised: single-request directory ops. |

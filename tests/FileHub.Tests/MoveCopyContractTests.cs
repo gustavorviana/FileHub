@@ -189,6 +189,28 @@ public abstract class MoveCopyContractTests : IDisposable
         Assert.Equal("keep", Root.OpenFile("a.txt").ReadAllText());
     }
 
+    [Fact]
+    public async Task CopyFileAsync_OntoItself_Throws_AndKeepsFile()
+    {
+        var file = Root.CreateFile("a.txt", Bytes("keep"));
+
+        await Assert.ThrowsAsync<FileAlreadyExistsException>(() => file.CopyToAsync(Root, "a.txt"));
+
+        Assert.Equal("keep", Root.OpenFile("a.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task CopyFileAsync_OntoItself_OverwriteTrue_Throws_AndKeepsFile()
+    {
+        // With overwrite the generic copy clears the target before reading the
+        // source — onto itself that would delete the very bytes being copied.
+        var file = Root.CreateFile("a.txt", Bytes("keep"));
+
+        await Assert.ThrowsAsync<FileAlreadyExistsException>(() => file.CopyToAsync(Root, "a.txt", overwrite: true));
+
+        Assert.Equal("keep", Root.OpenFile("a.txt").ReadAllText());
+    }
+
     // === Move / Copy (directory) ===
 
     [Fact]
@@ -341,6 +363,104 @@ public abstract class MoveCopyContractTests : IDisposable
         Assert.Throws<FileHubException>(() => outer.CopyTo(inner, "copied"));
 
         Assert.True(Root.DirectoryExists("outer"));
+    }
+
+    // === Move / Copy (directory, async) ===
+
+    [Fact]
+    public async Task MoveDirectoryAsync_MovesContentsAndRemovesSource()
+    {
+        Root.CreateDirectory("d1").CreateFile("f.txt", Bytes("data"));
+
+        await Root.OpenDirectory("d1").MoveToAsync(Root, "d2");
+
+        Assert.False(Root.DirectoryExists("d1"));
+        Assert.Equal("data", Root.OpenFile("d2/f.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task MoveDirectoryAsync_OverwriteTrue_MergesAndRemovesSource()
+    {
+        var src = Root.CreateDirectory("d1");
+        src.CreateFile("shared.txt", Bytes("new"));
+        src.CreateFile("only-src.txt", Bytes("s"));
+        var dst = Root.CreateDirectory("d2");
+        dst.CreateFile("shared.txt", Bytes("old"));
+        dst.CreateFile("only-dst.txt", Bytes("d"));
+
+        await Root.OpenDirectory("d1").MoveToAsync(Root, "d2", overwrite: true);
+
+        Assert.False(Root.DirectoryExists("d1"));
+        Assert.Equal("new", Root.OpenFile("d2/shared.txt").ReadAllText());
+        Assert.Equal("s", Root.OpenFile("d2/only-src.txt").ReadAllText());
+        Assert.Equal("d", Root.OpenFile("d2/only-dst.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task CopyDirectoryAsync_DuplicatesTreeAndKeepsSource()
+    {
+        var dir = Root.CreateDirectory("d1");
+        dir.CreateFile("f.txt", Bytes("data"));
+        dir.CreateFile("sub/g.txt", Bytes("deep"));
+
+        await Root.OpenDirectory("d1").CopyToAsync(Root, "d2");
+
+        Assert.Equal("data", Root.OpenFile("d1/f.txt").ReadAllText());
+        Assert.Equal("data", Root.OpenFile("d2/f.txt").ReadAllText());
+        Assert.Equal("deep", Root.OpenFile("d2/sub/g.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task CopyDirectoryAsync_DefaultOverwrite_OntoExisting_Throws()
+    {
+        Root.CreateDirectory("d1").CreateFile("f.txt", Bytes("new"));
+        Root.CreateDirectory("d2").CreateFile("f.txt", Bytes("old"));
+
+        await Assert.ThrowsAsync<FileAlreadyExistsException>(() => Root.OpenDirectory("d1").CopyToAsync(Root, "d2"));
+
+        Assert.Equal("old", Root.OpenFile("d2/f.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task MoveDirectoryAsync_OntoItself_Throws_AndKeepsDirectory()
+    {
+        Root.CreateDirectory("d1").CreateFile("f.txt", Bytes("data"));
+
+        await Assert.ThrowsAsync<FileAlreadyExistsException>(() => Root.OpenDirectory("d1").MoveToAsync(Root, "d1"));
+
+        Assert.Equal("data", Root.OpenFile("d1/f.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task CopyDirectoryAsync_OntoItself_Throws()
+    {
+        Root.CreateDirectory("d1").CreateFile("f.txt", Bytes("data"));
+
+        await Assert.ThrowsAsync<FileAlreadyExistsException>(() => Root.OpenDirectory("d1").CopyToAsync(Root, "d1"));
+
+        Assert.Equal("data", Root.OpenFile("d1/f.txt").ReadAllText());
+    }
+
+    [Fact]
+    public async Task MoveDirectoryAsync_IntoOwnDescendant_Throws()
+    {
+        var outer = Root.CreateDirectory("outer");
+        var inner = outer.CreateDirectory("inner");
+
+        await Assert.ThrowsAsync<FileHubException>(() => outer.MoveToAsync(inner, "moved"));
+
+        Assert.True(Root.DirectoryExists("outer/inner"));
+    }
+
+    [Fact]
+    public async Task CopyDirectoryAsync_IntoOwnDescendant_Throws()
+    {
+        var outer = Root.CreateDirectory("outer");
+        var inner = outer.CreateDirectory("inner");
+
+        await Assert.ThrowsAsync<FileHubException>(() => outer.CopyToAsync(inner, "copied"));
+
+        Assert.False(Root.DirectoryExists("outer/inner/copied"));
     }
 }
 

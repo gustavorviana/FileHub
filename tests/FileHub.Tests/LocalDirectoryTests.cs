@@ -548,6 +548,128 @@ public class LocalDirectoryTests
         Assert.True(await root.ExistsAsync());
     }
 
+    [Fact]
+    public async Task GetFilesAsync_CanceledMidEnumeration_Throws()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        for (var i = 0; i < 3; i++)
+            root.CreateFile($"f{i}.txt");
+        using var cts = new CancellationTokenSource();
+        var seen = 0;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in root.GetFilesAsync(cancellationToken: cts.Token))
+            {
+                seen++;
+                cts.Cancel();
+            }
+        });
+
+        Assert.Equal(1, seen);
+    }
+
+    public static IEnumerable<object?[]> PagingCases() => new[]
+    {
+        new object?[] { 0, null, null },
+        new object?[] { 2, null, null },
+        new object?[] { 1, 2, null },
+        new object?[] { 0, 0, null },
+        new object?[] { 9, null, null },
+        new object?[] { 0, null, "c" },
+        new object?[] { 0, 2, "b" },
+        new object?[] { 0, null, "zz" },
+    };
+
+    [Theory]
+    [MemberData(nameof(PagingCases))]
+    public async Task AsyncListings_PageLikeSyncListings(int index, int? limit, string? name)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        foreach (var n in new[] { "d", "b", "e", "a", "c" })
+        {
+            root.CreateFile(n + ".txt");
+            root.CreateDirectory(n);
+        }
+        var offset = name == null ? FileListOffset.FromIndex(index) : FileListOffset.FromName(name);
+
+        var syncFiles = root.GetFiles("*", offset, limit).Select(f => f.Name).ToList();
+        var asyncFiles = new List<string>();
+        await foreach (var f in root.GetFilesAsync("*", offset, limit))
+            asyncFiles.Add(f.Name);
+        var syncDirs = root.GetDirectories("*", offset, limit).Select(d => d.Name).ToList();
+        var asyncDirs = new List<string>();
+        await foreach (var d in root.GetDirectoriesAsync("*", offset, limit))
+            asyncDirs.Add(d.Name);
+
+        Assert.Equal(syncFiles, asyncFiles);
+        Assert.Equal(syncDirs, asyncDirs);
+    }
+
+    [Fact]
+    public async Task AsReadOnly_AsyncListings_YieldReadOnlyEntries()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        root.CreateFile("a.txt");
+        root.CreateDirectory("d");
+        var readOnly = root.AsReadOnly();
+
+        var files = new List<FileEntry>();
+        await foreach (var f in readOnly.GetFilesAsync())
+            files.Add(f);
+        var dirs = new List<DirectoryEntry>();
+        await foreach (var d in readOnly.GetDirectoriesAsync())
+            dirs.Add(d);
+
+        Assert.True(Assert.Single(files).IsReadOnly);
+        Assert.True(Assert.Single(dirs).IsReadOnly);
+    }
+
+    [Fact]
+    public async Task MoveToAsync_Merge_SourceDeleteFails_ThrowsPartialMove_AndKeepsDestination()
+    {
+        // Windows only: an open handle without FileShare.Delete lets the copy
+        // read the file but makes the source delete fail. Unix unlinks open files.
+        if (!OperatingSystem.IsWindows()) return;
+
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        root.CreateFile("d1/f.txt").SetText("new");
+        root.CreateFile("d1/locked.txt").SetText("locked");
+        root.CreateFile("d2/keep.txt").SetText("old");
+
+        PartialMoveException ex;
+        using (new FileStream(Path.Combine(temp.Path, "d1", "locked.txt"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            ex = await Assert.ThrowsAsync<PartialMoveException>(() => root.OpenDirectory("d1").MoveToAsync(root, "d2", overwrite: true));
+
+        // Nothing is rolled back: the merged destination keeps both its prior
+        // content and the full copy.
+        Assert.Equal(Path.Combine(temp.Path, "d2"), ex.DestinationPath);
+        Assert.Equal("old", root.OpenFile("d2/keep.txt").ReadAllText());
+        Assert.Equal("new", root.OpenFile("d2/f.txt").ReadAllText());
+        Assert.Equal("locked", root.OpenFile("d2/locked.txt").ReadAllText());
+    }
+
+    [Fact]
+    public void MoveTo_Merge_SourceDeleteFails_ThrowsPartialMove_AndKeepsDestination()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        root.CreateFile("d1/locked.txt").SetText("locked");
+        root.CreateFile("d2/keep.txt").SetText("old");
+
+        using (new FileStream(Path.Combine(temp.Path, "d1", "locked.txt"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.Throws<PartialMoveException>(() => root.OpenDirectory("d1").MoveTo(root, "d2", overwrite: true));
+
+        Assert.Equal("old", root.OpenFile("d2/keep.txt").ReadAllText());
+        Assert.Equal("locked", root.OpenFile("d2/locked.txt").ReadAllText());
+    }
+
     // === Nested-path directory creation / lookup ===
 
     [Fact]

@@ -170,7 +170,11 @@ namespace FileHub
             using var stream = await GetReadStreamAsync(cancellationToken).ConfigureAwait(false);
             using var reader = new StreamReader(stream, encoding);
 
+#if NET8_0_OR_GREATER
+            return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+#else
             return await reader.ReadToEndAsync().ConfigureAwait(false);
+#endif
         }
 
         public virtual async Task<byte[]> ReadAllBytesAsync(CancellationToken cancellationToken = default)

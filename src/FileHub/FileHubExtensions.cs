@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+#if NET8_0_OR_GREATER
+using System.Runtime.CompilerServices;
+#endif
 
 namespace FileHub
 {
@@ -42,6 +45,14 @@ namespace FileHub
 
         public override bool Exists() => _inner.Exists();
         public override Stream GetReadStream() => _inner.GetReadStream();
+
+        // Forward the read-side async members so the driver's own async
+        // implementation runs instead of the base sync-wrapping defaults
+        // (which would open the stream inline on the caller's thread).
+        public override Task<bool> ExistsAsync(CancellationToken cancellationToken = default)
+            => _inner.ExistsAsync(cancellationToken);
+        public override Task<Stream> GetReadStreamAsync(CancellationToken cancellationToken = default)
+            => _inner.GetReadStreamAsync(cancellationToken);
 
         public override Stream GetWriteStream(FileWriteOptions options = null) { ThrowIfReadOnly(); return null; }
         public override void Delete() => ThrowIfReadOnly();
@@ -123,6 +134,54 @@ namespace FileHub
         {
             return _inner.GetDirectories(searchPattern).Select(d => d.AsReadOnly());
         }
+
+        // Forward the read-side async members so the driver's own async
+        // implementation runs instead of the base defaults, which wrap the
+        // sync members and would do the I/O on the caller's thread.
+        public override Task<bool> ExistsAsync(CancellationToken cancellationToken = default)
+            => _inner.ExistsAsync(cancellationToken);
+
+#if NET8_0_OR_GREATER
+        public override async IAsyncEnumerable<FileEntry> GetFilesAsync(
+            string searchPattern = "*",
+            FileListOffset offset = default,
+            int? limit = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await foreach (var file in _inner.GetFilesAsync(searchPattern, offset, limit, cancellationToken).ConfigureAwait(false))
+                yield return file.AsReadOnly();
+        }
+
+        public override async IAsyncEnumerable<DirectoryEntry> GetDirectoriesAsync(
+            string searchPattern = "*",
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await foreach (var directory in _inner.GetDirectoriesAsync(searchPattern, cancellationToken).ConfigureAwait(false))
+                yield return directory.AsReadOnly();
+        }
+
+        public override async IAsyncEnumerable<DirectoryEntry> GetDirectoriesAsync(
+            string searchPattern,
+            FileListOffset offset,
+            int? limit = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            await foreach (var directory in _inner.GetDirectoriesAsync(searchPattern, offset, limit, cancellationToken).ConfigureAwait(false))
+                yield return directory.AsReadOnly();
+        }
+#else
+        public override async Task<IEnumerable<FileEntry>> GetFilesAsync(string searchPattern = "*", FileListOffset offset = default, int? limit = null, CancellationToken cancellationToken = default)
+            => (await _inner.GetFilesAsync(searchPattern, offset, limit, cancellationToken).ConfigureAwait(false))
+                .Select(f => f.AsReadOnly());
+
+        public override async Task<IEnumerable<DirectoryEntry>> GetDirectoriesAsync(string searchPattern = "*", CancellationToken cancellationToken = default)
+            => (await _inner.GetDirectoriesAsync(searchPattern, cancellationToken).ConfigureAwait(false))
+                .Select(d => d.AsReadOnly());
+
+        public override async Task<IEnumerable<DirectoryEntry>> GetDirectoriesAsync(string searchPattern, FileListOffset offset, int? limit = null, CancellationToken cancellationToken = default)
+            => (await _inner.GetDirectoriesAsync(searchPattern, offset, limit, cancellationToken).ConfigureAwait(false))
+                .Select(d => d.AsReadOnly());
+#endif
 
         // Write operations - all throw
         public override FileEntry CreateFile(string name) { ThrowIfReadOnly(); return null; }
