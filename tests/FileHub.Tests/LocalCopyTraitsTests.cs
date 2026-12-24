@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.Versioning;
 using FileHub.Local;
 
@@ -7,7 +8,8 @@ namespace FileHub.Tests;
 /// What a Local→Local copy carries besides the bytes, as <c>File.Copy</c>
 /// does: the Unix permission bits and the Windows attributes. Without them a
 /// copy silently becomes more visible than its source. On Windows the copy
-/// also carries the file's alternate data streams.
+/// also carries the file's alternate data streams, on macOS its extended
+/// attributes and access control list.
 /// </summary>
 public class LocalCopyTraitsTests
 {
@@ -370,6 +372,93 @@ public class LocalCopyTraitsTests
         var copyPath = Path.Combine(copy.Path, "download.txt");
         Assert.Equal("data", File.ReadAllText(copyPath));
         Assert.Equal(ZoneMark, File.ReadAllText(copyPath + ":Zone.Identifier"));
+    }
+
+    // === macOS extended attributes and access control lists ===
+    // Extended attributes hold the quarantine mark of a downloaded file, the
+    // Finder tags and whatever an application stores beside the content.
+    // File.Copy carries them and the ACL; the netstandard2.0 build is checked
+    // where File.Copy does the copy.
+
+    private const string TestAttribute = "com.filehub.test";
+
+    [MacOnlyTheory]
+    [InlineData(CopyKind.Sync)]
+    [InlineData(CopyKind.Async)]
+#if !FILEHUB_NETSTANDARD
+    [InlineData(CopyKind.SyncWithProgress)]
+    [InlineData(CopyKind.AsyncWithProgress)]
+#endif
+    public async Task Copy_KeepsTheExtendedAttributes(CopyKind kind)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("download.bin");
+        var content = new byte[FileEntry.ReadBufferSize + 10];
+        file.SetBytes(content);
+        Run("/usr/bin/xattr", "-w", TestAttribute, "kept", file.Path);
+
+        var copy = await Copy(kind, file, root, "copy.bin");
+
+        Assert.Equal(content.Length, new FileInfo(copy.Path).Length);
+        Assert.Equal("kept", Run("/usr/bin/xattr", "-p", TestAttribute, copy.Path));
+    }
+
+    [MacOnlyTheory]
+    [InlineData(CopyKind.Sync)]
+    [InlineData(CopyKind.Async)]
+#if !FILEHUB_NETSTANDARD
+    [InlineData(CopyKind.SyncWithProgress)]
+    [InlineData(CopyKind.AsyncWithProgress)]
+#endif
+    public async Task Copy_KeepsTheAccessControlList(CopyKind kind)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("shared.txt");
+        file.SetText("data");
+        Run("/bin/chmod", "+a", "everyone allow read", file.Path);
+
+        var copy = await Copy(kind, file, root, "copy.txt");
+
+        Assert.Equal("data", File.ReadAllText(copy.Path));
+        Assert.Contains("everyone allow read", Run("/bin/ls", "-le", copy.Path));
+    }
+
+    [MacOnlyTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DirectoryCopy_KeepsTheExtendedAttributesOfItsFiles(bool async)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var directory = root.CreateDirectory("source");
+        var file = directory.CreateFile("download.txt");
+        file.SetText("data");
+        Run("/usr/bin/xattr", "-w", TestAttribute, "kept", file.Path);
+
+        var copy = async
+            ? await directory.CopyToAsync(root, "copy")
+            : directory.CopyTo(root, "copy");
+
+        var copyPath = Path.Combine(copy.Path, "download.txt");
+        Assert.Equal("data", File.ReadAllText(copyPath));
+        Assert.Equal("kept", Run("/usr/bin/xattr", "-p", TestAttribute, copyPath));
+    }
+
+    // The system's own tools read and write what .NET has no API for.
+    private static string Run(string tool, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(tool) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        Assert.True(process.ExitCode == 0, $"{tool} {string.Join(' ', arguments)}: {error}");
+        return output.TrimEnd('\n');
     }
 
     // A read-only file cannot be deleted on Windows, so the temp directory

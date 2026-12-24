@@ -292,7 +292,13 @@ namespace FileHub.Local
             var (target, leaf, destPath) = ResolveLocalCopyTarget(localDir, name, overwrite);
             if (IsWindows)
                 return CopyWithCopyFileEx(target, leaf, destPath, overwrite, progress, CancellationToken.None);
-#if !NET8_0_OR_GREATER
+#if NET8_0_OR_GREATER
+            // macOS: File.Copy clones the file where the volume allows it and
+            // carries all its metadata. Without a progress sink a synchronous
+            // copy gives up nothing by using it.
+            if (progress == null && OperatingSystem.IsMacOS())
+                return CopyWithFileCopy(target, leaf, destPath, overwrite);
+#else
             // netstandard2.0 has no API for the Unix permission bits, so the
             // stream pipeline cannot carry them. File.Copy does, and without a
             // progress sink a synchronous copy gives up nothing by using it.
@@ -312,6 +318,7 @@ namespace FileHub.Local
                     try
                     {
                         ApplyPermissionBits(destPath, traits);
+                        CarryPlatformMetadata(source, destination);
                         if (progress == null)
                             source.CopyTo(destination, ReadBufferSize);
                         else
@@ -359,7 +366,6 @@ namespace FileHub.Local
             return new LocalFile(target, leaf);
         }
 
-#if !NET8_0_OR_GREATER
         private FileEntry CopyWithFileCopy(LocalDirectory target, string leaf, string destPath, bool overwrite)
         {
             try
@@ -375,7 +381,6 @@ namespace FileHub.Local
 
             return new LocalFile(target, leaf);
         }
-#endif
 
         // Preamble shared by every Local→Local copy, sync and async: resolves a
         // nested target (creating its parent directory) and refuses a copy onto
@@ -516,6 +521,7 @@ namespace FileHub.Local
                     try
                     {
                         ApplyPermissionBits(destPath, traits);
+                        CarryPlatformMetadata(source, destination);
                         if (progress == null)
                             await source.CopyToAsync(destination, ReadBufferSize, cancellationToken).ConfigureAwait(false);
                         else
@@ -564,10 +570,11 @@ namespace FileHub.Local
         }
 
         // What the stream pipeline carries besides the bytes, as File.Copy does
-        // on Unix: the last write time and the permission bits. Without the
-        // bits a copy silently becomes more visible than its source — a 0600
-        // file readable by every user. Windows copies never get here: CopyFileEx
-        // carries all that a file has.
+        // on Unix: the last write time and the permission bits (and, on macOS,
+        // what CarryPlatformMetadata adds). Without the bits a copy silently
+        // becomes more visible than its source — a 0600 file readable by every
+        // user. Windows copies never get here: CopyFileEx carries all that a
+        // file has.
         private readonly struct CopyTraits
         {
 #if NET8_0_OR_GREATER
@@ -628,6 +635,19 @@ namespace FileHub.Local
                 // An existing destination owned by someone else: its mode is
                 // not ours to change. File.Copy keeps going here as well.
             }
+#endif
+        }
+
+        // What the system keeps for a file beyond the permission bits, where
+        // its own copy carries that too: on macOS the extended attributes and
+        // the access control list. Like the bits, it goes in before the first
+        // byte. Best effort, as the write time: a volume that cannot hold it
+        // still gets the content.
+        private static void CarryPlatformMetadata(Stream source, Stream destination)
+        {
+#if NET8_0_OR_GREATER
+            if (OperatingSystem.IsMacOS() && source is FileStream from && destination is FileStream to)
+                MacFileMetadata.TryCopy(from.SafeFileHandle, to.SafeFileHandle);
 #endif
         }
 
