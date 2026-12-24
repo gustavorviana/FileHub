@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+#if NET8_0_OR_GREATER
+using System.Runtime.Versioning;
+#endif
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -235,10 +238,10 @@ namespace FileHub.Local
             }
         }
 
-        // Local→Local copies carry what File.Copy carries besides the bytes (see
-        // CopyTraits), whether File.Copy itself or the stream pipeline shared
-        // with CopyToAsync moves them. A cross-driver destination falls back to
-        // the stream-based base copy.
+        // Local→Local copies carry what File.Copy carries besides the bytes:
+        // on Windows through CopyFileEx (see WindowsFileCopy), elsewhere
+        // through the stream pipeline shared with CopyToAsync (see CopyTraits).
+        // A cross-driver destination falls back to the stream-based base copy.
         public override FileEntry CopyTo(DirectoryEntry directory, string name, IProgress<TransferStatus> progress = null, bool overwrite = false)
         {
             if (directory is LocalDirectory localDir)
@@ -251,19 +254,15 @@ namespace FileHub.Local
         private FileEntry CopyWithinLocal(LocalDirectory localDir, string name, IProgress<TransferStatus> progress, bool overwrite)
         {
             var (target, leaf, destPath) = ResolveLocalCopyTarget(localDir, name, overwrite);
-            // Without a progress sink a synchronous copy gives up nothing by
-            // letting the OS do it, and File.Copy carries what the stream
-            // pipeline cannot: on Windows the alternate data streams (the
-            // Zone.Identifier mark among them), on netstandard2.0 the Unix
-            // permission bits, which that build has no API for. net8.0 on Unix
-            // stays on the pipeline, which carries the bits itself.
-#if NET8_0_OR_GREATER
-            if (progress == null && OperatingSystem.IsWindows())
-#else
+            if (IsWindows)
+                return CopyWithCopyFileEx(target, leaf, destPath, overwrite, progress, CancellationToken.None);
+#if !NET8_0_OR_GREATER
+            // netstandard2.0 has no API for the Unix permission bits, so the
+            // stream pipeline cannot carry them. File.Copy does, and without a
+            // progress sink a synchronous copy gives up nothing by using it.
             if (progress == null)
-#endif
                 return CopyWithFileCopy(target, leaf, destPath, overwrite);
-
+#endif
             CopyTraits traits;
 
             try
@@ -297,10 +296,34 @@ namespace FileHub.Local
             }
 
             PreserveLastWriteTime(destPath, traits.LastWriteUtc);
-            PreserveAttributes(destPath, traits);
             return new LocalFile(target, leaf);
         }
 
+        // Windows: every Local→Local copy is one CopyFileEx call, sync or
+        // async, with or without a progress sink. It blocks the calling
+        // thread — CopyFileEx has no overlapped form — and observes the token
+        // after every chunk.
+#if NET8_0_OR_GREATER
+        [SupportedOSPlatform("windows")]
+#endif
+        private FileEntry CopyWithCopyFileEx(LocalDirectory target, string leaf, string destPath, bool overwrite,
+            IProgress<TransferStatus> progress, CancellationToken cancellationToken)
+        {
+            try
+            {
+                WindowsFileCopy.Copy(Path, destPath, overwrite, progress, cancellationToken);
+            }
+            catch (IOException ex) when (!(ex is FileHubException))
+            {
+                if (!overwrite && (File.Exists(destPath) || Directory.Exists(destPath)))
+                    throw new FileAlreadyExistsException(destPath);
+                throw CopyFailed(destPath, ex);
+            }
+
+            return new LocalFile(target, leaf);
+        }
+
+#if !NET8_0_OR_GREATER
         private FileEntry CopyWithFileCopy(LocalDirectory target, string leaf, string destPath, bool overwrite)
         {
             try
@@ -316,6 +339,7 @@ namespace FileHub.Local
 
             return new LocalFile(target, leaf);
         }
+#endif
 
         // Preamble shared by every Local→Local copy, sync and async: resolves a
         // nested target (creating its parent directory) and refuses a copy onto
@@ -418,22 +442,26 @@ namespace FileHub.Local
             return Task.Run(() => base.CopyToAsync(directory, name, progress, overwrite, cancellationToken), cancellationToken);
         }
 
-        // Local→Local copy on the pool: one resolve, then an overlapped stream
-        // copy that can be canceled between chunks. Unlike the generic base copy
-        // it never pre-creates the destination, never deletes it to "make room",
-        // and removes a partial destination on cancel or failure (as CopyFileEx
-        // does). The traits File.Copy carries are carried here too (see
-        // CopyTraits).
+        // Local→Local copy on the pool: one resolve, then a copy that can be
+        // canceled between chunks and leaves no partial destination behind on
+        // cancel or failure. On Windows that is CopyFileEx; elsewhere an
+        // overlapped stream copy that carries the traits File.Copy does (see
+        // CopyTraits). Unlike the generic base copy it never pre-creates the
+        // destination and never deletes it to "make room".
         private async Task<FileEntry> CopyWithinLocalAsync(LocalDirectory localDir, string name, IProgress<TransferStatus> progress, bool overwrite, CancellationToken cancellationToken)
         {
             var (target, leaf, destPath) = ResolveLocalCopyTarget(localDir, name, overwrite);
+            // Already on a pool thread, so the blocking call runs inline.
+            if (IsWindows)
+                return CopyWithCopyFileEx(target, leaf, destPath, overwrite, progress, cancellationToken);
 #if !NET8_0_OR_GREATER
             // Here File.Copy costs the overlapped I/O and the cancel between
             // chunks, so it is used only where the pipeline would leave the
-            // copy readable by more users than its source: on Unix, where this
-            // build has no other way to carry the permission bits. Already on a
-            // pool thread, so it runs inline; the token is honored up front.
-            if (progress == null && !IsWindows)
+            // copy readable by more users than its source: without a progress
+            // sink, this build has no other way to carry the Unix permission
+            // bits. Already on a pool thread, so it runs inline; the token is
+            // honored up front.
+            if (progress == null)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return CopyWithFileCopy(target, leaf, destPath, overwrite);
@@ -480,7 +508,6 @@ namespace FileHub.Local
             }
 
             PreserveLastWriteTime(destPath, traits.LastWriteUtc);
-            PreserveAttributes(destPath, traits);
             return new LocalFile(target, leaf);
         }
 
@@ -500,46 +527,27 @@ namespace FileHub.Local
             catch (UnauthorizedAccessException) { /* best effort */ }
         }
 
-        // What a Local→Local copy carries besides the bytes, as File.Copy does:
-        // the last write time, the Windows attributes and the Unix permission
-        // bits. Without the last two a copy silently becomes more visible than
-        // its source — a 0600 file readable by every user, a hidden or
-        // read-only file an ordinary one.
+        // What the stream pipeline carries besides the bytes, as File.Copy does
+        // on Unix: the last write time and the permission bits. Without the
+        // bits a copy silently becomes more visible than its source — a 0600
+        // file readable by every user. Windows copies never get here: CopyFileEx
+        // carries all that a file has.
         private readonly struct CopyTraits
         {
-            public CopyTraits(DateTime lastWriteUtc, FileAttributes attributes)
-            {
-                LastWriteUtc = lastWriteUtc;
-                Attributes = attributes;
-#if NET8_0_OR_GREATER
-                PermissionBits = null;
-#endif
-            }
-
-            public DateTime LastWriteUtc { get; }
-
-            // Read on Windows only; elsewhere .NET derives them from the mode.
-            public FileAttributes Attributes { get; }
-
 #if NET8_0_OR_GREATER
             public CopyTraits(DateTime lastWriteUtc, UnixFileMode permissionBits)
             {
                 LastWriteUtc = lastWriteUtc;
-                Attributes = default;
                 PermissionBits = permissionBits;
             }
 
-            // Null on Windows.
-            public UnixFileMode? PermissionBits { get; }
+            public UnixFileMode PermissionBits { get; }
+#else
+            public CopyTraits(DateTime lastWriteUtc) => LastWriteUtc = lastWriteUtc;
 #endif
-        }
 
-        // The attributes File.Copy carries. It marks every copy Archive and
-        // leaves NotContentIndexed to the destination directory; the rest of
-        // FileAttributes describes how the file is stored (compressed, sparse,
-        // reparse point…).
-        private const FileAttributes CarriedAttributes =
-            FileAttributes.ReadOnly | FileAttributes.Hidden | FileAttributes.System;
+            public DateTime LastWriteUtc { get; }
+        }
 
 #if NET8_0_OR_GREATER
         // rwx for user, group and other — not setuid, setgid or the sticky bit,
@@ -548,19 +556,23 @@ namespace FileHub.Local
             UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
             | UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
             | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+
+        [SupportedOSPlatformGuard("windows")]
+        private static bool IsWindows => OperatingSystem.IsWindows();
 #else
         private static readonly bool IsWindows = System.IO.Path.DirectorySeparatorChar == '\\';
 #endif
 
+#if NET8_0_OR_GREATER
+        [UnsupportedOSPlatform("windows")]
+#endif
         private CopyTraits ReadCopyTraits()
         {
             var lastWriteUtc = File.GetLastWriteTimeUtc(Path);
 #if NET8_0_OR_GREATER
-            if (!OperatingSystem.IsWindows())
-                return new CopyTraits(lastWriteUtc, File.GetUnixFileMode(Path) & CarriedPermissionBits);
-            return new CopyTraits(lastWriteUtc, File.GetAttributes(Path));
+            return new CopyTraits(lastWriteUtc, File.GetUnixFileMode(Path) & CarriedPermissionBits);
 #else
-            return new CopyTraits(lastWriteUtc, IsWindows ? File.GetAttributes(Path) : default(FileAttributes));
+            return new CopyTraits(lastWriteUtc);
 #endif
         }
 
@@ -568,13 +580,13 @@ namespace FileHub.Local
         // file more open than its source. A new destination is already created
         // with these bits (see OpenCopyDestination), but the umask filters that
         // request and an overwritten file keeps the mode it had.
+#if NET8_0_OR_GREATER
+        [UnsupportedOSPlatform("windows")]
+#endif
         private static void ApplyPermissionBits(string destPath, CopyTraits traits)
         {
 #if NET8_0_OR_GREATER
-            if (OperatingSystem.IsWindows() || !(traits.PermissionBits is UnixFileMode bits))
-                return;
-
-            try { File.SetUnixFileMode(destPath, bits); }
+            try { File.SetUnixFileMode(destPath, traits.PermissionBits); }
             catch (UnauthorizedAccessException)
             {
                 // An existing destination owned by someone else: its mode is
@@ -583,56 +595,34 @@ namespace FileHub.Local
 #endif
         }
 
-        // Last step of a copy: a read-only destination could no longer have its
-        // write time set on .NET Framework.
-        private static void PreserveAttributes(string destPath, CopyTraits traits)
-        {
-#if NET8_0_OR_GREATER
-            if (!OperatingSystem.IsWindows()) return;
-#else
-            if (!IsWindows) return;
-#endif
-            try
-            {
-                var current = File.GetAttributes(destPath);
-                var wanted = traits.Attributes & CarriedAttributes;
-                if ((current & CarriedAttributes) != wanted)
-                    File.SetAttributes(destPath, (current & ~CarriedAttributes) | wanted);
-            }
-            catch (IOException) { /* best effort, as the write time */ }
-            catch (UnauthorizedAccessException) { /* best effort, as the write time */ }
-        }
-
         // The copy loops already write whole chunks, so a FileStream buffer
         // would only ever hold the last, short one — and hand it to the closing
         // Dispose, which netstandard2.0 can only run synchronously. 1 turns the
-        // buffer off (0 is rejected by .NET Framework): each chunk goes straight
-        // to the file through Write/WriteAsync and closing has nothing to write.
-        // The one exception is .NET Framework, where a buffer of 1 still keeps a
-        // chunk of exactly one byte; that runtime cannot drain it asynchronously
-        // either (its FlushAsync writes the buffer inline).
+        // buffer off (not every runtime accepts 0): each chunk goes straight to
+        // the file through Write/WriteAsync and closing has nothing to write.
         private const int UnbufferedStream = 1;
 
         // CreateNew makes "must not exist" atomic for overwrite: false; a file
         // that appeared since the preamble surfaces as the conflict exception
         // and is never touched by the partial-copy cleanup.
+#if NET8_0_OR_GREATER
+        [UnsupportedOSPlatform("windows")]
+#endif
         private static Stream OpenCopyDestination(string destPath, bool overwrite, CopyTraits traits)
         {
             try
             {
 #if NET8_0_OR_GREATER
-                var options = new FileStreamOptions
+                return new FileStream(destPath, new FileStreamOptions
                 {
                     Mode = overwrite ? FileMode.Create : FileMode.CreateNew,
                     Access = FileAccess.Write,
                     Share = FileShare.None,
                     BufferSize = UnbufferedStream,
                     Options = FileOptions.Asynchronous,
-                };
-                // Created with the source's bits, never the process default.
-                if (!OperatingSystem.IsWindows() && traits.PermissionBits is UnixFileMode bits)
-                    options.UnixCreateMode = bits;
-                return new FileStream(destPath, options);
+                    // Created with the source's bits, never the process default.
+                    UnixCreateMode = traits.PermissionBits,
+                });
 #else
                 return new FileStream(destPath, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write,
                     FileShare.None, UnbufferedStream, FileOptions.Asynchronous);
@@ -642,49 +632,6 @@ namespace FileHub.Local
             {
                 throw new FileAlreadyExistsException(destPath);
             }
-            catch (UnauthorizedAccessException) when (overwrite && FileCopyWouldOverwrite(destPath, traits))
-            {
-                // Windows refuses to recreate (FileMode.Create) a hidden or
-                // system file unless the caller asks for those attributes,
-                // which a FileStream cannot. File.Copy asks for the source's,
-                // so a hidden file copies over its own earlier copy; opening
-                // the file and emptying it gives the same result here. The
-                // attributes are settled at the end (see PreserveAttributes).
-                var destination = new FileStream(destPath, FileMode.OpenOrCreate, FileAccess.Write,
-                    FileShare.None, UnbufferedStream, FileOptions.Asynchronous);
-                try
-                {
-                    destination.SetLength(0);
-                }
-                catch
-                {
-                    destination.Dispose();
-                    throw;
-                }
-                return destination;
-            }
-        }
-
-        // File.Copy's rule for an existing hidden or system destination: it is
-        // overwritten only by a source that is hidden or system as well. A
-        // read-only destination is refused either way.
-        private static bool FileCopyWouldOverwrite(string destPath, CopyTraits traits)
-        {
-#if NET8_0_OR_GREATER
-            if (!OperatingSystem.IsWindows()) return false;
-#else
-            if (!IsWindows) return false;
-#endif
-            const FileAttributes guarded = FileAttributes.Hidden | FileAttributes.System;
-            try
-            {
-                var existing = File.GetAttributes(destPath);
-                return (existing & guarded) != 0
-                    && (existing & guarded & ~traits.Attributes) == 0
-                    && (existing & (FileAttributes.ReadOnly | FileAttributes.Directory)) == 0;
-            }
-            catch (IOException) { return false; }
-            catch (UnauthorizedAccessException) { return false; }
         }
 
         private static void CopyWithProgress(Stream source, Stream destination, IProgress<TransferStatus> progress)

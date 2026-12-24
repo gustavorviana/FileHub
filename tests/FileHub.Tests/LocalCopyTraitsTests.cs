@@ -6,8 +6,8 @@ namespace FileHub.Tests;
 /// <summary>
 /// What a Local→Local copy carries besides the bytes, as <c>File.Copy</c>
 /// does: the Unix permission bits and the Windows attributes. Without them a
-/// copy silently becomes more visible than its source. The alternate data
-/// streams of a Windows file travel where <c>File.Copy</c> does the copy.
+/// copy silently becomes more visible than its source. On Windows the copy
+/// also carries the file's alternate data streams.
 /// </summary>
 public class LocalCopyTraitsTests
 {
@@ -315,29 +315,61 @@ public class LocalCopyTraitsTests
     }
 
     // === Windows alternate data streams ===
-    // They travel with File.Copy, which does the synchronous copies without
-    // a progress sink. Zone.Identifier is the stream that marks a file as
-    // downloaded from the internet.
+    // Zone.Identifier is the stream that marks a file as downloaded from the
+    // internet; an application may keep data of its own in others.
+
+    private const string ZoneMark = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    [WindowsOnlyTheory]
+    [InlineData(CopyKind.Sync)]
+    [InlineData(CopyKind.SyncWithProgress)]
+    [InlineData(CopyKind.Async)]
+    [InlineData(CopyKind.AsyncWithProgress)]
+    public async Task Copy_KeepsTheAlternateDataStreams(CopyKind kind)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("download.bin");
+        var content = new byte[FileEntry.ReadBufferSize + 10];
+        file.SetBytes(content);
+        var notes = new byte[FileEntry.ReadBufferSize * 2 + 3];
+        Array.Fill(notes, (byte)7);
+        File.WriteAllText(file.Path + ":Zone.Identifier", ZoneMark);
+        File.WriteAllBytes(file.Path + ":notes", notes);
+        var progress = new LastReport();
+
+        var copy = await Copy(kind, file, root, "copy.bin", progress: progress);
+
+        Assert.Equal(content.Length, new FileInfo(copy.Path).Length);
+        Assert.Equal(ZoneMark, File.ReadAllText(copy.Path + ":Zone.Identifier"));
+        Assert.Equal(notes, File.ReadAllBytes(copy.Path + ":notes"));
+        // Progress counts the content alone, whatever else travels with it.
+        if (kind is CopyKind.SyncWithProgress or CopyKind.AsyncWithProgress)
+        {
+            Assert.Equal(content.Length, progress.Last.BytesTransferred);
+            Assert.Equal(content.Length, progress.Last.TotalBytes);
+        }
+    }
 
     [WindowsOnlyTheory]
     [InlineData(false)]
     [InlineData(true)]
-    public void SyncCopy_KeepsTheAlternateDataStreams(bool throughDirectory)
+    public async Task DirectoryCopy_KeepsTheAlternateDataStreamsOfItsFiles(bool async)
     {
-        const string mark = "[ZoneTransfer]\r\nZoneId=3\r\n";
         using var temp = new TempDirectory();
         var root = NewRoot(temp);
         var directory = root.CreateDirectory("source");
         var file = directory.CreateFile("download.txt");
         file.SetText("data");
-        File.WriteAllText(file.Path + ":Zone.Identifier", mark);
+        File.WriteAllText(file.Path + ":Zone.Identifier", ZoneMark);
 
-        var copyPath = throughDirectory
-            ? Path.Combine(directory.CopyTo(root, "copy").Path, "download.txt")
-            : file.CopyTo(root, "copy.txt").Path;
+        var copy = async
+            ? await directory.CopyToAsync(root, "copy")
+            : directory.CopyTo(root, "copy");
 
+        var copyPath = Path.Combine(copy.Path, "download.txt");
         Assert.Equal("data", File.ReadAllText(copyPath));
-        Assert.Equal(mark, File.ReadAllText(copyPath + ":Zone.Identifier"));
+        Assert.Equal(ZoneMark, File.ReadAllText(copyPath + ":Zone.Identifier"));
     }
 
     // A read-only file cannot be deleted on Windows, so the temp directory
@@ -351,6 +383,13 @@ public class LocalCopyTraitsTests
     private sealed class IgnoredProgress : IProgress<TransferStatus>
     {
         public void Report(TransferStatus value) { }
+    }
+
+    private sealed class LastReport : IProgress<TransferStatus>
+    {
+        public TransferStatus Last { get; private set; }
+
+        public void Report(TransferStatus value) => Last = value;
     }
 
     // Report() runs inline on the copy loop, while the destination is still

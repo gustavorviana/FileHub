@@ -559,6 +559,107 @@ public class LocalFileTests
         Assert.Equal(payload, file.ReadAllBytes());
     }
 
+    // No progress sink to cancel from: another thread cancels the token once
+    // the destination shows up, that is, while the bytes are being copied.
+#if FILEHUB_NETSTANDARD
+    // The netstandard2.0 build copies with File.Copy on Unix when there is no
+    // progress sink, and File.Copy runs to the end.
+    [WindowsOnlyTheory]
+#else
+    [Theory]
+#endif
+    [InlineData(256)]
+    public async Task CopyToAsync_WithoutProgress_CanceledWhileCopying_StopsAndLeavesNoDestination(int mebibytes)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("big.bin");
+        using (var stream = new FileStream(file.Path, FileMode.Create))
+            stream.SetLength(mebibytes * 1024L * 1024L);
+        var destination = Path.Combine(temp.Path, "copy.bin");
+
+        // The cancel races the copy. A copy that wins says nothing about
+        // cancellation, so it is thrown away and the attempt repeated.
+        var canceled = false;
+        for (var attempt = 0; attempt < 5 && !canceled; attempt++)
+        {
+            using var cts = new CancellationTokenSource();
+            var canceler = Task.Run(() =>
+            {
+                SpinWait.SpinUntil(() => File.Exists(destination), TimeSpan.FromSeconds(30));
+                cts.Cancel();
+            });
+
+            try
+            {
+                await file.CopyToAsync(root, "copy.bin", progress: null, overwrite: false, cancellationToken: cts.Token);
+                File.Delete(destination);
+            }
+            catch (OperationCanceledException)
+            {
+                canceled = true;
+            }
+
+            await canceler;
+        }
+
+        Assert.True(canceled, "the copy finished before the cancel reached it, five times in a row");
+        Assert.False(File.Exists(destination));
+        Assert.True(File.Exists(file.Path));
+    }
+
+    [Fact]
+    public void CopyTo_WhenTheProgressSinkThrows_SurfacesItsException_AndLeavesNoDestination()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.bin");
+        file.SetBytes(Payload(FileEntry.ReadBufferSize * 2 + 1));
+
+        var thrown = Assert.Throws<InvalidOperationException>(
+            () => file.CopyTo(root, "b.bin", new ThrowingProgress()));
+
+        Assert.Equal(ThrowingProgress.Message, thrown.Message);
+        Assert.False(root.FileExists("b.bin"));
+    }
+
+    [Fact]
+    public async Task CopyToAsync_WhenTheProgressSinkThrows_SurfacesItsException_AndLeavesNoDestination()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.bin");
+        file.SetBytes(Payload(FileEntry.ReadBufferSize * 2 + 1));
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => file.CopyToAsync(root, "b.bin", new ThrowingProgress()));
+
+        Assert.Equal(ThrowingProgress.Message, thrown.Message);
+        Assert.False(root.FileExists("b.bin"));
+    }
+
+    // Longer than the 260 characters a plain Windows path may have.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CopyTo_IntoAPathLongerThanMaxPath_Copies(bool async)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        file.SetText("data");
+        var deep = root.CreateDirectory($"{new string('a', 100)}/{new string('b', 100)}/{new string('c', 100)}");
+        var progress = new ProgressCollector();
+
+        var copy = async
+            ? await file.CopyToAsync(deep, "copy.txt", progress)
+            : file.CopyTo(deep, "copy.txt", progress);
+
+        Assert.True(copy.Path.Length > 260, $"path is only {copy.Path.Length} characters long");
+        Assert.Equal("data", copy.ReadAllText());
+        Assert.Equal(4, progress.Reports[^1].BytesTransferred);
+    }
+
     [Fact]
     public async Task CopyToAsync_MissingSource_LeavesNoDestination()
     {
@@ -588,7 +689,6 @@ public class LocalFileTests
     [Fact]
     public void CopyTo_PreservesLastWriteTime()
     {
-        // Sync and async copies share the same stream pipeline.
         using var temp = new TempDirectory();
         var root = NewRoot(temp);
         var file = root.CreateFile("a.txt");
@@ -632,7 +732,7 @@ public class LocalFileTests
 
         Assert.False(root.FileExists("a.bin"));
         Assert.Equal(payload, moved.ReadAllBytes());
-        Assert.Equal(3, progress.Reports.Count);
+        Assert.True(progress.Reports.Count > 1, $"expected granular progress, got {progress.Reports.Count} report(s)");
         Assert.Equal(payload.Length, progress.Reports[^1].BytesTransferred);
     }
 
@@ -640,6 +740,9 @@ public class LocalFileTests
     // A chunk reported as transferred must already be in the destination
     // file: whatever a buffered destination still held would only be written
     // when it is closed — and netstandard2.0 can only close synchronously.
+    // The stream pipeline writes chunk by chunk, so the two figures match.
+    // On Windows CopyFileEx gives the destination its full size before it
+    // fills it: there the file is never shorter than what was reported.
 
     [Theory]
     [InlineData(10)]                              // smaller than any stream buffer
@@ -655,7 +758,7 @@ public class LocalFileTests
         var copy = await file.CopyToAsync(root, "b.bin", progress);
 
         Assert.NotEmpty(progress.Reports);
-        Assert.All(progress.Reports, r => Assert.Equal(r.Reported, r.InDestination));
+        Assert.All(progress.Reports, r => AssertReportedBytesAreInTheDestination(r.Reported, r.InDestination));
         Assert.Equal(size, progress.Reports[^1].InDestination);
         Assert.Equal(size, copy.Length);
     }
@@ -674,7 +777,7 @@ public class LocalFileTests
         var copy = file.CopyTo(root, "b.bin", progress);
 
         Assert.NotEmpty(progress.Reports);
-        Assert.All(progress.Reports, r => Assert.Equal(r.Reported, r.InDestination));
+        Assert.All(progress.Reports, r => AssertReportedBytesAreInTheDestination(r.Reported, r.InDestination));
         Assert.Equal(size, progress.Reports[^1].InDestination);
         Assert.Equal(size, copy.Length);
     }
@@ -691,6 +794,18 @@ public class LocalFileTests
 
         public void Report(TransferStatus value)
             => Reports.Add((value.BytesTransferred, new FileInfo(_destinationPath).Length));
+    }
+
+    private static void AssertReportedBytesAreInTheDestination(long reported, long inDestination)
+        => Assert.True(
+            OperatingSystem.IsWindows() ? inDestination >= reported : inDestination == reported,
+            $"reported {reported}, in the destination {inDestination}");
+
+    private sealed class ThrowingProgress : IProgress<TransferStatus>
+    {
+        public const string Message = "the sink failed";
+
+        public void Report(TransferStatus value) => throw new InvalidOperationException(Message);
     }
 
     private sealed class CancelOnFirstReport : IProgress<TransferStatus>
