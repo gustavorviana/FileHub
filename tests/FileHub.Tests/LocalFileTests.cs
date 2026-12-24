@@ -636,6 +636,63 @@ public class LocalFileTests
         Assert.Equal(payload.Length, progress.Reports[^1].BytesTransferred);
     }
 
+    // === Copy destination holds no buffered tail ===
+    // A chunk reported as transferred must already be in the destination
+    // file: whatever a buffered destination still held would only be written
+    // when it is closed — and netstandard2.0 can only close synchronously.
+
+    [Theory]
+    [InlineData(10)]                              // smaller than any stream buffer
+    [InlineData(FileEntry.ReadBufferSize + 10)]   // one full chunk plus a short tail
+    public async Task CopyToAsync_ReportedBytesAreAlreadyInTheDestination(int size)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.bin");
+        file.SetBytes(Payload(size));
+        var progress = new DestinationLengthCollector(Path.Combine(temp.Path, "b.bin"));
+
+        var copy = await file.CopyToAsync(root, "b.bin", progress);
+
+        Assert.NotEmpty(progress.Reports);
+        Assert.All(progress.Reports, r => Assert.Equal(r.Reported, r.InDestination));
+        Assert.Equal(size, progress.Reports[^1].InDestination);
+        Assert.Equal(size, copy.Length);
+    }
+
+    [Theory]
+    [InlineData(10)]
+    [InlineData(FileEntry.ReadBufferSize + 10)]
+    public void CopyTo_ReportedBytesAreAlreadyInTheDestination(int size)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.bin");
+        file.SetBytes(Payload(size));
+        var progress = new DestinationLengthCollector(Path.Combine(temp.Path, "b.bin"));
+
+        var copy = file.CopyTo(root, "b.bin", progress);
+
+        Assert.NotEmpty(progress.Reports);
+        Assert.All(progress.Reports, r => Assert.Equal(r.Reported, r.InDestination));
+        Assert.Equal(size, progress.Reports[^1].InDestination);
+        Assert.Equal(size, copy.Length);
+    }
+
+    // Report() runs inline on the copy loop, while the destination is still
+    // open, so each entry pairs the bytes reported with the bytes on disk.
+    private sealed class DestinationLengthCollector : IProgress<TransferStatus>
+    {
+        private readonly string _destinationPath;
+
+        public DestinationLengthCollector(string destinationPath) => _destinationPath = destinationPath;
+
+        public List<(long Reported, long InDestination)> Reports { get; } = new();
+
+        public void Report(TransferStatus value)
+            => Reports.Add((value.BytesTransferred, new FileInfo(_destinationPath).Length));
+    }
+
     private sealed class CancelOnFirstReport : IProgress<TransferStatus>
     {
         private readonly CancellationTokenSource _cts;

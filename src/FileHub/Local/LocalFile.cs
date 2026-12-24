@@ -413,6 +413,10 @@ namespace FileHub.Local
 #if NET8_0_OR_GREATER
                         await destination.DisposeAsync().ConfigureAwait(false);
 #else
+                        // No Stream.DisposeAsync here. The destination is
+                        // unbuffered (see OpenCopyDestination), so every chunk
+                        // already went through WriteAsync and this only
+                        // releases the handle.
                         destination.Dispose();
 #endif
                     }
@@ -449,6 +453,16 @@ namespace FileHub.Local
             catch (UnauthorizedAccessException) { /* best effort */ }
         }
 
+        // The copy loops already write whole chunks, so a FileStream buffer
+        // would only ever hold the last, short one — and hand it to the closing
+        // Dispose, which netstandard2.0 can only run synchronously. 1 turns the
+        // buffer off (0 is rejected by .NET Framework): each chunk goes straight
+        // to the file through Write/WriteAsync and closing has nothing to write.
+        // The one exception is .NET Framework, where a buffer of 1 still keeps a
+        // chunk of exactly one byte; that runtime cannot drain it asynchronously
+        // either (its FlushAsync writes the buffer inline).
+        private const int UnbufferedStream = 1;
+
         // CreateNew makes "must not exist" atomic for overwrite: false; a file
         // that appeared since the preamble surfaces as the conflict exception
         // and is never touched by the partial-copy cleanup.
@@ -457,7 +471,7 @@ namespace FileHub.Local
             try
             {
                 return new FileStream(destPath, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write,
-                    FileShare.None, StreamBufferSize, FileOptions.Asynchronous);
+                    FileShare.None, UnbufferedStream, FileOptions.Asynchronous);
             }
             catch (IOException) when (!overwrite && (File.Exists(destPath) || Directory.Exists(destPath)))
             {
