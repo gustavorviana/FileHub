@@ -736,6 +736,41 @@ public class LocalFileTests
         Assert.Equal(payload.Length, progress.Reports[^1].BytesTransferred);
     }
 
+    // A rename moves a file that has the read-only attribute. A move that has
+    // to copy the bytes — across volumes, or as here to report progress —
+    // must move it too, not leave the original behind.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MoveTo_WithProgress_OfAReadOnlyFile_MovesIt(bool async)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var file = root.CreateFile("a.txt");
+        file.SetText("data");
+        File.SetAttributes(file.Path, FileAttributes.ReadOnly);
+        var dst = root.CreateDirectory("dst");
+        var progress = new ProgressCollector();
+
+        try
+        {
+            var moved = async
+                ? await file.MoveToAsync(dst, "a.txt", progress)
+                : file.MoveTo(dst, "a.txt", progress);
+
+            Assert.False(File.Exists(Path.Combine(temp.Path, "a.txt")));
+            Assert.Equal("data", moved.ReadAllText());
+            if (OperatingSystem.IsWindows())
+                Assert.True(File.GetAttributes(moved.Path).HasFlag(FileAttributes.ReadOnly));
+        }
+        finally
+        {
+            // A read-only file would keep the temp directory from being deleted.
+            foreach (var path in Directory.EnumerateFiles(temp.Path, "*", SearchOption.AllDirectories))
+                File.SetAttributes(path, FileAttributes.Normal);
+        }
+    }
+
     // === Copy destination holds no buffered tail ===
     // A chunk reported as transferred must already be in the destination
     // file: whatever a buffered destination still held would only be written

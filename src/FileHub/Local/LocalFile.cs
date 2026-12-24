@@ -221,7 +221,7 @@ namespace FileHub.Local
         {
             try
             {
-                Delete();
+                DeleteMovedSource();
             }
             catch (FileNotFoundException)
             {
@@ -236,6 +236,42 @@ namespace FileHub.Local
                     destinationPath: newFile.Path,
                     innerException: ex);
             }
+        }
+
+        // Windows will not delete a file that has the read-only attribute. A
+        // rename moves such a file all the same, and so does File.Move across
+        // volumes, so a move that had to copy the bytes must not stop at it:
+        // the attribute is lifted for the delete and put back if the delete
+        // fails for another reason.
+        private void DeleteMovedSource()
+        {
+            try
+            {
+                Delete();
+                return;
+            }
+            catch (UnauthorizedAccessException) when (IsWindows && HasReadOnlyAttribute())
+            {
+            }
+
+            var attributes = File.GetAttributes(Path);
+            File.SetAttributes(Path, attributes & ~FileAttributes.ReadOnly);
+            try
+            {
+                Delete();
+            }
+            catch
+            {
+                try { File.SetAttributes(Path, attributes); } catch { /* best effort */ }
+                throw;
+            }
+        }
+
+        private bool HasReadOnlyAttribute()
+        {
+            try { return (File.GetAttributes(Path) & FileAttributes.ReadOnly) != 0; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         // Local→Local copies carry what File.Copy carries besides the bytes:
