@@ -102,3 +102,42 @@ jobs:
           name: test-results
           path: TestResults/**/*.trx
           if-no-files-found: ignore
+
+  # The Local driver has code that exists for one system only: CopyFileEx on
+  # Windows, the metadata copy on macOS. The job above runs on Linux, where
+  # the tests of that code are skipped, so the two core test projects also run
+  # on the systems themselves. No secrets here: these projects need none.
+  core-platforms:
+    name: Core tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Test FileHub.Tests
+        run: dotnet test tests/FileHub.Tests/FileHub.Tests.csproj --configuration Release --logger "trx" --results-directory TestResults
+
+      - name: Test FileHub.NetStandard.Tests
+        # Runs even when the step above failed: the two builds fail apart.
+        if: ${{ !cancelled() }}
+        run: dotnet test tests/FileHub.NetStandard.Tests/FileHub.NetStandard.Tests.csproj --configuration Release --logger "trx" --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults/**/*.trx
+          if-no-files-found: ignore
