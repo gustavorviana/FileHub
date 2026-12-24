@@ -92,9 +92,6 @@ public class FileSystemEntryTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => file.ExistsAsync(cts.Token));
     }
 
-#if !FILEHUB_NETSTANDARD
-    // Not honored by the netstandard2.0 build: StreamReader.ReadToEndAsync
-    // takes no token there, so a cancel is only seen before the read starts.
     [Fact]
     public async Task ReadAllTextAsync_CanceledMidRead_Throws()
     {
@@ -105,7 +102,6 @@ public class FileSystemEntryTests
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => file.ReadAllTextAsync(cts.Token));
     }
-#endif
 
     private sealed class CancelOnFirstReadStream : MemoryStream
     {

@@ -168,12 +168,20 @@ namespace FileHub
             cancellationToken.ThrowIfCancellationRequested();
 
             using var stream = await GetReadStreamAsync(cancellationToken).ConfigureAwait(false);
-            using var reader = new StreamReader(stream, encoding);
 
 #if NET8_0_OR_GREATER
+            using var reader = new StreamReader(stream, encoding);
             return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
 #else
-            return await reader.ReadToEndAsync().ConfigureAwait(false);
+            // StreamReader.ReadToEndAsync takes no token here, so a cancel would
+            // only be seen before the read starts. Pull the bytes with a
+            // cancelable copy instead and decode them from memory — through
+            // the same StreamReader, so encoding detection is unchanged.
+            using var bytes = new MemoryStream();
+            await stream.CopyToAsync(bytes, ReadBufferSize, cancellationToken).ConfigureAwait(false);
+            bytes.Position = 0;
+            using var reader = new StreamReader(bytes, encoding);
+            return reader.ReadToEnd();
 #endif
         }
 
