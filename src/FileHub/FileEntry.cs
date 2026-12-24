@@ -201,11 +201,7 @@ namespace FileHub
             }
             finally
             {
-#if NET8_0_OR_GREATER
-                await stream.DisposeAsync().ConfigureAwait(false);
-#else
-                stream.Dispose();
-#endif
+                await stream.DisposeAsyncCompat().ConfigureAwait(false);
             }
         }
 
@@ -222,11 +218,7 @@ namespace FileHub
             }
             finally
             {
-#if NET8_0_OR_GREATER
-                await stream.DisposeAsync().ConfigureAwait(false);
-#else
-                stream.Dispose();
-#endif
+                await stream.DisposeAsyncCompat().ConfigureAwait(false);
             }
         }
 
@@ -283,11 +275,7 @@ namespace FileHub
             }
             finally
             {
-#if NET8_0_OR_GREATER
-                await destination.DisposeAsync().ConfigureAwait(false);
-#else
-                destination.Dispose();
-#endif
+                await destination.DisposeAsyncCompat().ConfigureAwait(false);
             }
         }
 
@@ -346,11 +334,7 @@ namespace FileHub
             }
             finally
             {
-#if NET8_0_OR_GREATER
-                await writeStream.DisposeAsync().ConfigureAwait(false);
-#else
-                writeStream.Dispose();
-#endif
+                await writeStream.DisposeAsyncCompat().ConfigureAwait(false);
             }
 
             return newFile;
