@@ -548,6 +548,9 @@ public class LocalDirectoryTests
         Assert.True(await root.ExistsAsync());
     }
 
+#if !FILEHUB_NETSTANDARD
+    // Streaming listing (IAsyncEnumerable) only: the netstandard2.0 build
+    // returns a materialized list, so there is no enumeration left to cancel.
     [Fact]
     public async Task GetFilesAsync_CanceledMidEnumeration_Throws()
     {
@@ -569,6 +572,7 @@ public class LocalDirectoryTests
 
         Assert.Equal(1, seen);
     }
+#endif
 
     public static IEnumerable<object?[]> PagingCases() => new[]
     {

@@ -222,6 +222,10 @@ public class LocalAsyncContractTests
         }
     }
 
+    // The netstandard2.0 build has no IAsyncEnumerable: the listing members
+    // return a materialized Task<IEnumerable<T>>, which is itself the pool hop.
+    private static Task FirstMoveNext<T>(Task<IEnumerable<T>> source) => source;
+
     private static async Task DisposeResult(Task<Stream> opening)
     {
         using var _ = await opening.ConfigureAwait(false);
@@ -234,6 +238,9 @@ public class LocalAsyncContractTests
             n++;
         return n;
     }
+
+    private static async Task<int> Count<T>(Task<IEnumerable<T>> source)
+        => (await source.ConfigureAwait(false)).Count();
 
     private static void AssertCovered(Type type, IEnumerable<string> keys, IEnumerable<string> noIo)
     {

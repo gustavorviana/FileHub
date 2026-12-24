@@ -15,5 +15,6 @@
     <Project Path="tests/FileHub.Ftp.Tests/FileHub.Ftp.Tests.csproj" />
     <Project Path="tests/FileHub.AmazonS3.Tests/FileHub.AmazonS3.Tests.csproj" />
     <Project Path="tests/FileHub.DependencyInjection.Tests/FileHub.DependencyInjection.Tests.csproj" />
+    <Project Path="tests/FileHub.NetStandard.Tests/FileHub.NetStandard.Tests.csproj" />
   </Folder>
 </Solution>

@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<TargetFramework>net10.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<IsPackable>false</IsPackable>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="coverlet.collector" />
+		<PackageReference Include="Microsoft.NET.Test.Sdk" />
+		<PackageReference Include="xunit" />
+		<PackageReference Include="xunit.runner.visualstudio" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Using Include="Xunit" />
+		<!-- Brings TaskEnumerableExtensions into scope of the shared tests. -->
+		<Using Include="FileHub.NetStandard.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!--
+			Compile and run against the netstandard2.0 build of FileHub — the
+			assembly .NET Framework (and every pre-net8.0) consumer gets. The
+			other test projects resolve the net8.0 build, so the code under
+			"#if !NET8_0_OR_GREATER" is only exercised here.
+		-->
+		<ProjectReference Include="..\..\src\FileHub\FileHub.csproj" SetTargetFramework="TargetFramework=netstandard2.0" />
+	</ItemGroup>
+
+	<PropertyGroup>
+		<!-- Lets a shared test opt out where the two builds differ by design. -->
+		<DefineConstants>$(DefineConstants);FILEHUB_NETSTANDARD</DefineConstants>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<!--
+			The whole FileHub.Tests suite is compiled here a second time, so
+			every core, Local and Memory test also runs against the
+			netstandard2.0 build.
+		-->
+		<Compile Include="..\FileHub.Tests\**\*.cs" Exclude="..\FileHub.Tests\bin\**;..\FileHub.Tests\obj\**" LinkBase="Shared" />
+	</ItemGroup>
+
+</Project>
