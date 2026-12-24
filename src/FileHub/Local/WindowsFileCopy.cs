@@ -86,11 +86,13 @@ namespace FileHub.Local
                 };
             }
 
+            // The routine needs no GC.KeepAlive: the runtime keeps a delegate
+            // passed to a P/Invoke alive until the call returns, and CopyFileEx
+            // never calls it after that.
             var cancel = 0;
             var copied = CopyFileEx(Extended(source), Extended(destination), routine, IntPtr.Zero, ref cancel,
                 overwrite ? 0u : CopyFileFailIfExists);
             var error = copied ? 0 : Marshal.GetLastWin32Error();
-            GC.KeepAlive(routine);
 
             if (copied)
                 return;
