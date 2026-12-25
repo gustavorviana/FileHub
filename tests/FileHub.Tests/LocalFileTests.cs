@@ -449,6 +449,49 @@ public class LocalFileTests
     }
 
     [Fact]
+    public void MoveTo_WithOverwrite_ReplacesTheDestination()
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var src = root.CreateFile("a.txt");
+        src.SetText("new");
+        var dst = root.CreateDirectory("dst");
+        dst.CreateFile("a.txt").SetText("old");
+
+        var moved = src.MoveTo(dst, "a.txt", progress: null, overwrite: true);
+
+        Assert.False(File.Exists(Path.Combine(temp.Path, "a.txt")));
+        Assert.Equal("new", moved.ReadAllText());
+    }
+
+    // The move used to delete the destination first and move after: a move
+    // that then failed had already cost the destination its content.
+    [WindowsOnlyTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MoveTo_WithOverwrite_WhenTheMoveFails_KeepsTheDestination(bool async)
+    {
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var src = root.CreateFile("a.txt");
+        src.SetText("new");
+        var dst = root.CreateDirectory("dst");
+        dst.CreateFile("a.txt").SetText("kept");
+
+        // Held without the right to delete it, the source cannot be moved.
+        using (new FileStream(src.Path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var thrown = async
+                ? await Assert.ThrowsAsync<FileHubException>(() => src.MoveToAsync(dst, "a.txt", progress: null, overwrite: true))
+                : Assert.Throws<FileHubException>(() => src.MoveTo(dst, "a.txt", progress: null, overwrite: true));
+            Assert.IsNotType<FileAlreadyExistsException>(thrown);
+        }
+
+        Assert.Equal("new", File.ReadAllText(src.Path));
+        Assert.Equal("kept", File.ReadAllText(Path.Combine(temp.Path, "dst", "a.txt")));
+    }
+
+    [Fact]
     public void MoveTo_OntoExistingDirectory_ThrowsEvenWhenOverwrite_AndKeepsDirectory()
     {
         using var temp = new TempDirectory();

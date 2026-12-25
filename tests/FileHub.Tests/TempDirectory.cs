@@ -9,10 +9,14 @@ internal sealed class TempDirectory : IDisposable
     public string Path { get; }
 
     public TempDirectory()
+        : this(System.IO.Path.GetTempPath())
     {
-        Path = System.IO.Path.Combine(
-            System.IO.Path.GetTempPath(),
-            "FileHubTests_" + Guid.NewGuid().ToString("N"));
+    }
+
+    /// <summary>Creates the directory under <paramref name="basePath"/> instead of the temp folder.</summary>
+    public TempDirectory(string basePath)
+    {
+        Path = System.IO.Path.Combine(basePath, "FileHubTests_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(Path);
     }
 

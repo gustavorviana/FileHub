@@ -122,7 +122,7 @@ namespace FileHub.Local
 
             if (directory is LocalDirectory localDir)
             {
-                var (moved, target, leaf) = MoveWithinLocal(localDir, name, progress, overwrite);
+                var (moved, target, leaf) = MoveWithinLocal(localDir, name, progress, overwrite, CancellationToken.None);
                 if (moved != null)
                     return moved;
                 directory = target;
@@ -132,19 +132,24 @@ namespace FileHub.Local
             return MoveAcrossDrivers(directory, name, progress, overwrite);
         }
 
-        // Shared by MoveTo and MoveToAsync. File.Move is only used as a rename —
-        // same volume, no progress sink — where no bytes move. Every move that
-        // has to transfer data returns Moved == null and goes through the
-        // library's own copy (CopyTo/CopyToAsync) + delete into (Directory,
-        // Leaf), so a move carries what a copy carries: progress reports,
-        // cancellation between chunks in the async path, the file's traits.
+        // Shared by MoveTo and MoveToAsync. Moves with the system's own call
+        // where that is the whole job, and returns Moved == null where the
+        // library has to copy and delete itself (CopyTo/CopyToAsync into
+        // (Directory, Leaf)):
+        //  - Windows: MoveFileWithProgress. A rename inside one volume; across
+        //    volumes the system copies and deletes, with progress and cancel.
+        //  - elsewhere: rename/link. They refuse to cross file systems, and
+        //    the library's copy takes over from there.
+        //  - with a progress sink inside one volume, everywhere: the bytes are
+        //    copied, so the sink sees them go as it does for a copy.
         private (FileEntry Moved, LocalDirectory Directory, string Leaf) MoveWithinLocal(
-            LocalDirectory localDir, string name, IProgress<TransferStatus> progress, bool overwrite)
+            LocalDirectory localDir, string name, IProgress<TransferStatus> progress, bool overwrite,
+            CancellationToken cancellationToken)
         {
             if (NestedPath.HasSeparator(name))
             {
                 if (NestedPath.TrySplitLeaf(name, out var subPath, out var leaf))
-                    return MoveWithinLocal((LocalDirectory)localDir.CreateDirectory(subPath), leaf, progress, overwrite);
+                    return MoveWithinLocal((LocalDirectory)localDir.CreateDirectory(subPath), leaf, progress, overwrite, cancellationToken);
                 name = leaf;
             }
 
@@ -153,18 +158,16 @@ namespace FileHub.Local
             var sourcePath = System.IO.Path.GetFullPath(Path);
 
             // Moving onto the same physical path is a caller error — refuse
-            // it explicitly. Silently succeeding would hide the mistake, and
-            // "clearing the target" below would delete the source before the
-            // File.Move, losing the file.
+            // it explicitly. Silently succeeding would hide the mistake.
             if (string.Equals(sourcePath, destPath, StringComparison.OrdinalIgnoreCase))
                 throw new FileAlreadyExistsException($"Cannot move \"{Path}\" onto itself.", destPath);
 
             // Path roots tell volumes apart on Windows (drive letters, UNC
-            // shares). On Unix every path shares "/", so a move across mounts
-            // still reaches File.Move, which copies internally on EXDEV.
-            var crossVolume = !string.Equals(System.IO.Path.GetPathRoot(sourcePath), System.IO.Path.GetPathRoot(destPath),
+            // shares). On Unix every path shares "/": there the answer comes
+            // from the move itself (see UnixFileMove).
+            var acrossVolumes = !string.Equals(System.IO.Path.GetPathRoot(sourcePath), System.IO.Path.GetPathRoot(destPath),
                 StringComparison.OrdinalIgnoreCase);
-            if (progress != null || crossVolume)
+            if (progress != null && !(IsWindows && acrossVolumes))
                 return (null, localDir, name);
 
             if (File.Exists(destPath) || Directory.Exists(destPath))
@@ -180,15 +183,14 @@ namespace FileHub.Local
 
             try
             {
-                // File.Move has no overwrite overload on netstandard2.0,
-                // so clear the existing target first.
-                if (File.Exists(destPath))
-                    File.Delete(destPath);
-                File.Move(Path, destPath);
+                if (IsWindows)
+                    WindowsFileMove.Move(sourcePath, destPath, overwrite, acrossVolumes, progress, cancellationToken);
+                else if (UnixFileMove.Move(sourcePath, destPath, overwrite) == UnixFileMove.Outcome.CrossDevice)
+                    return (null, localDir, name);
             }
-            catch (IOException ex)
+            catch (IOException ex) when (!(ex is FileHubException))
             {
-                if (File.Exists(destPath) || Directory.Exists(destPath))
+                if (!overwrite && (File.Exists(destPath) || Directory.Exists(destPath)))
                     throw new FileAlreadyExistsException(destPath);
                 throw new FileHubException($"Failed to move \"{Path}\" to \"{destPath}\".", ex);
             }
@@ -465,7 +467,9 @@ namespace FileHub.Local
             {
                 if (directory is LocalDirectory localDir)
                 {
-                    var (moved, target, leaf) = MoveWithinLocal(localDir, name, progress, overwrite);
+                    // Already on a pool thread, so a move the system has to
+                    // carry out as a copy blocks it inline.
+                    var (moved, target, leaf) = MoveWithinLocal(localDir, name, progress, overwrite, cancellationToken);
                     if (moved != null)
                         return Task.FromResult(moved);
                     return MoveAcrossDriversAsync(target, leaf, progress, overwrite, cancellationToken);

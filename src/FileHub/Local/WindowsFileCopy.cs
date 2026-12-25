@@ -62,45 +62,80 @@ namespace FileHub.Local
             var source = Path.GetFullPath(sourcePath);
             var destination = Path.GetFullPath(destinationPath);
 
-            ExceptionDispatchInfo sinkFailure = null;
-            CopyProgressRoutine routine = null;
-            if (progress != null || cancellationToken.CanBeCanceled)
-            {
-                routine = (totalFileSize, totalBytesTransferred, streamSize, streamBytesTransferred,
-                    streamNumber, callbackReason, sourceFile, destinationFile, data) =>
-                {
-                    try
-                    {
-                        if (progress != null && callbackReason == CallbackChunkFinished && streamNumber == ContentStream)
-                            progress.Report(new TransferStatus(streamBytesTransferred, streamSize));
-                    }
-                    catch (Exception ex)
-                    {
-                        // An exception must not unwind through CopyFileEx:
-                        // stop the copy and rethrow once it has returned.
-                        sinkFailure = ExceptionDispatchInfo.Capture(ex);
-                        return ProgressCancel;
-                    }
-
-                    return cancellationToken.IsCancellationRequested ? ProgressCancel : ProgressContinue;
-                };
-            }
+            var observer = new Observer(progress, cancellationToken);
 
             // The routine needs no GC.KeepAlive: the runtime keeps a delegate
             // passed to a P/Invoke alive until the call returns, and CopyFileEx
             // never calls it after that.
             var cancel = 0;
-            var copied = CopyFileEx(Extended(source), Extended(destination), routine, IntPtr.Zero, ref cancel,
+            var copied = CopyFileEx(Extended(source), Extended(destination), observer.Routine, IntPtr.Zero, ref cancel,
                 overwrite ? 0u : CopyFileFailIfExists);
             var error = copied ? 0 : Marshal.GetLastWin32Error();
 
             if (copied)
                 return;
 
-            sinkFailure?.Throw();
-            if (error == ErrorRequestAborted)
-                cancellationToken.ThrowIfCancellationRequested();
+            observer.ThrowIfStopped(error);
             throw ExceptionFor(error, source, destination);
+        }
+
+        /// <summary>
+        /// The progress routine <c>CopyFileEx</c> and <c>MoveFileWithProgress</c>
+        /// share: reports the file's content after each chunk and stops the
+        /// operation when the token is canceled or the sink throws.
+        /// </summary>
+        internal sealed class Observer
+        {
+            private readonly IProgress<TransferStatus> _progress;
+            private readonly CancellationToken _cancellationToken;
+            private ExceptionDispatchInfo _sinkFailure;
+
+            public Observer(IProgress<TransferStatus> progress, CancellationToken cancellationToken)
+            {
+                _progress = progress;
+                _cancellationToken = cancellationToken;
+                if (progress != null || cancellationToken.CanBeCanceled)
+                    Routine = OnProgress;
+            }
+
+            /// <summary>Null when there is nothing to report to and nothing that can cancel.</summary>
+            public ProgressRoutine Routine { get; }
+
+            /// <summary>Whether the sink received at least one report.</summary>
+            public bool Reported { get; private set; }
+
+            /// <summary>
+            /// After a failed call: rethrows what the sink threw, or the cancel
+            /// the routine answered with. Returns when the failure was neither.
+            /// </summary>
+            public void ThrowIfStopped(int error)
+            {
+                _sinkFailure?.Throw();
+                if (error == ErrorRequestAborted)
+                    _cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            private uint OnProgress(long totalFileSize, long totalBytesTransferred, long streamSize, long streamBytesTransferred,
+                uint streamNumber, uint callbackReason, IntPtr sourceFile, IntPtr destinationFile, IntPtr data)
+            {
+                try
+                {
+                    if (_progress != null && callbackReason == CallbackChunkFinished && streamNumber == ContentStream)
+                    {
+                        _progress.Report(new TransferStatus(streamBytesTransferred, streamSize));
+                        Reported = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // An exception must not unwind through the system call:
+                    // stop the operation and rethrow once it has returned.
+                    _sinkFailure = ExceptionDispatchInfo.Capture(ex);
+                    return ProgressCancel;
+                }
+
+                return _cancellationToken.IsCancellationRequested ? ProgressCancel : ProgressContinue;
+            }
         }
 
         // Win32 takes a plain path up to MAX_PATH. File.Copy passes a longer
@@ -120,7 +155,7 @@ namespace FileHub.Local
         // The same exception types File.Copy maps these errors to. CopyFileEx
         // does not say which of the two paths an error is about: as File.Copy
         // does, blame the destination unless the source is the one missing.
-        private static Exception ExceptionFor(int error, string source, string destination)
+        internal static Exception ExceptionFor(int error, string source, string destination)
         {
             if (error == ErrorAccessDenied && Directory.Exists(destination))
                 return new IOException($"The target \"{destination}\" is a directory, not a file.", HResultFor(error));
@@ -145,14 +180,14 @@ namespace FileHub.Local
         private static int HResultFor(int error) => unchecked((int)(0x80070000u | (uint)error));
 
         [UnmanagedFunctionPointer(CallingConvention.Winapi)]
-        private delegate uint CopyProgressRoutine(
+        internal delegate uint ProgressRoutine(
             long totalFileSize, long totalBytesTransferred, long streamSize, long streamBytesTransferred,
             uint streamNumber, uint callbackReason, IntPtr sourceFile, IntPtr destinationFile, IntPtr data);
 
         [DllImport("kernel32.dll", EntryPoint = "CopyFileExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CopyFileEx(
-            string existingFileName, string newFileName, CopyProgressRoutine progressRoutine,
+            string existingFileName, string newFileName, ProgressRoutine progressRoutine,
             IntPtr data, ref int cancel, uint copyFlags);
     }
 }
