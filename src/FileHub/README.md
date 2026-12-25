@@ -82,7 +82,7 @@ await directory.CopyToAsync(target, "copy", new DirectoryCopyOptions { Overwrite
 
 | Source | What `Progress` adds |
 |---|---|
-| Amazon S3, Oracle Object Storage (copy inside the same account) | one more listing of the prefix; on S3, one `LIST` request per thousand objects |
+| Amazon S3, Oracle Object Storage (copy inside the same account) | one more listing of the prefix; on S3, one `LIST` request per thousand objects; on OCI the status of each copy is also asked for more often while it runs |
 | Amazon S3, Oracle Object Storage (copy to another driver or account) | one more listing of each directory of the tree |
 | FTP | one more listing of each directory of the tree; no charge, more round trips |
 | Local, memory | the directory listings are read once more; no requests |
@@ -90,7 +90,9 @@ await directory.CopyToAsync(target, "copy", new DirectoryCopyOptions { Overwrite
 - The reports are about the whole directory, subdirectories included: bytes copied so far out of the bytes of every file.
 - The total is measured before the copy starts. Without a `Progress` nothing is measured, and the copy makes the same requests as the overload that takes `overwrite`.
 - The total is the size the directory had when the copy started. When files change during the copy the reports follow what is being copied, and the last one always has the two numbers equal.
-- A copy made by the storage service itself (S3 or OCI, same account) reports once per file, not per chunk.
+- **Progress inside a file** depends on who copies. When the bytes pass through your process (Local, FTP, a copy to another driver) the count moves chunk by chunk. When the storage service makes the copy itself (same account):
+  - **Oracle Object Storage:** the count moves inside each file, as the service reports how far its copy is.
+  - **Amazon S3:** not supported. S3 does not report how far a copy is, so the count moves once per file, when that file is done. A directory of a few large files shows long pauses and then jumps. It is not an error.
 - Canceling stops the copy where it is. The files already copied stay in the destination: a directory copy is not undone.
 
 ## Other drivers

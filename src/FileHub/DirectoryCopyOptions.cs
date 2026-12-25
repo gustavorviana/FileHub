@@ -47,7 +47,9 @@ namespace FileHub
         /// <list type="bullet">
         /// <item><description>Amazon S3 and Oracle Object Storage, copy inside
         /// the same account: one more listing of the prefix (on S3, one
-        /// <c>LIST</c> request per thousand objects).</description></item>
+        /// <c>LIST</c> request per thousand objects). On Oracle Object
+        /// Storage the status of each copy is also asked for more often while
+        /// it runs.</description></item>
         /// <item><description>Amazon S3 and Oracle Object Storage, copy to
         /// another driver or account: one more listing of each directory of
         /// the tree.</description></item>
@@ -66,10 +68,22 @@ namespace FileHub
         /// copied, and the last one always has the two numbers equal.
         /// </para>
         /// <para>
-        /// A copy made by the storage service itself (same account, no bytes
-        /// through this process) reports once per file copied. A driver that
-        /// does not handle this option itself reports once, when the copy has
-        /// finished.
+        /// <b>Progress inside a file</b> depends on who copies. When the bytes
+        /// pass through this process (Local, FTP, a copy to another driver)
+        /// the count moves chunk by chunk. When the storage service makes the
+        /// copy itself (same account):
+        /// </para>
+        /// <list type="bullet">
+        /// <item><description>Oracle Object Storage: the count moves inside
+        /// each file, as the service reports how far its copy is.</description></item>
+        /// <item><description>Amazon S3: not supported. S3 does not report how
+        /// far a copy is, so the count moves once per file, when that file is
+        /// done. A directory of a few large files shows long pauses and then
+        /// jumps. It is not an error.</description></item>
+        /// </list>
+        /// <para>
+        /// A driver that does not handle this option itself reports once, when
+        /// the copy has finished.
         /// </para>
         /// </summary>
         public IProgress<TransferStatus> Progress { get; set; }

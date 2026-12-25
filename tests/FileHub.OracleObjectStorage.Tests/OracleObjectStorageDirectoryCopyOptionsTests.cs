@@ -1,5 +1,6 @@
 using FileHub.Memory;
 using FileHub.OracleObjectStorage.Tests.Fakes;
+using Oci.ObjectstorageService.Models;
 
 namespace FileHub.OracleObjectStorage.Tests;
 
@@ -76,6 +77,41 @@ public class OracleObjectStorageDirectoryCopyOptionsTests
         Assert.Equal(new long[] { 5, 16, 36 }, progress.Reports.Select(r => r.BytesTransferred).Where(b => b > 0));
         Assert.True(client.CopyInvocationCount >= 3);
     }
+
+    // The service says how far each copy is while the driver waits for it:
+    // the count of the directory moves inside the object, not only when the
+    // object is done.
+    [Fact]
+    public async Task Copy_InsideTheBucket_WithProgress_FollowsWhatTheServiceReportsOfEachObject()
+    {
+        var (hub, client) = NewHub();
+        using var _ = hub;
+        // One object and no directory marker, so the copy being waited for
+        // is this object's.
+        hub.Root.CreateFile("source/large.bin").SetBytes(new byte[1000]);
+        var source = hub.Root.OpenDirectory("source");
+        var progress = new RecordingProgress();
+        var workRequest = client.NewWorkRequestHandle(WorkRequest.StatusEnum.InProgress, initialPercentComplete: 0);
+
+        var copying = source.CopyToAsync(hub.Root, "copy", new DirectoryCopyOptions { Progress = progress });
+        workRequest.SetState(WorkRequest.StatusEnum.InProgress, percentComplete: 25);
+        Assert.True(Reported(progress, 250), "25% of the object was not reported");
+        Assert.False(copying.IsCompleted);
+        workRequest.SetState(WorkRequest.StatusEnum.InProgress, percentComplete: 60);
+        Assert.True(Reported(progress, 600), "60% of the object was not reported");
+        Assert.False(copying.IsCompleted);
+        workRequest.SetState(WorkRequest.StatusEnum.Completed, percentComplete: 100);
+        var copy = await copying;
+
+        Assert.Equal(1000, copy.OpenFile("large.bin").ReadAllBytes().Length);
+        var reports = progress.Reports;
+        Assert.All(reports, r => Assert.Equal(1000, r.TotalBytes));
+        Assert.Equal(reports.Select(r => r.BytesTransferred).OrderBy(b => b), reports.Select(r => r.BytesTransferred));
+        Assert.Equal(1000, reports[^1].BytesTransferred);
+    }
+
+    private static bool Reported(RecordingProgress progress, long bytes)
+        => SpinWait.SpinUntil(() => progress.Reports.Any(r => r.BytesTransferred == bytes), TimeSpan.FromSeconds(10));
 
     [Theory]
     [InlineData(false)]

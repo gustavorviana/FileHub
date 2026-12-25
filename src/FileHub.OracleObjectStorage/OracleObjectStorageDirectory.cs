@@ -718,8 +718,9 @@ namespace FileHub.OracleObjectStorage
                 if (!overwrite && await ociDir.ExistsAsync(name, cancellationToken).ConfigureAwait(false))
                     throw new FileAlreadyExistsException(PathUtil.JoinDisplay(ociDir.Path, name));
                 // The copy is made by the service: no bytes pass through
-                // here, so the progress goes object by object, against a
-                // total taken from one more listing of the prefix.
+                // here. The progress follows what the service reports of each
+                // object's copy, against a total taken from one more listing
+                // of the prefix.
                 var copied = progress == null ? null : new DirectoryCopyProgress(progress, await MeasurePrefixAsync(_prefix, cancellationToken).ConfigureAwait(false));
                 await CopyAllObjectsAsync(_prefix, ociDir._session.Client, destinationPrefix, cancellationToken, copied).ConfigureAwait(false);
                 copied?.Complete();
@@ -876,8 +877,12 @@ namespace FileHub.OracleObjectStorage
                     // reach a terminal state before moving on — otherwise the
                     // directory copy (and any move built on it) could return
                     // before the objects are durably copied server-side.
-                    await handle.WaitAndRequestCancellationAsync(progress: null, cancellationToken).ConfigureAwait(false);
-                    progress?.Advance(obj.Size ?? 0);
+                    //
+                    // While it waits, the service says how far the copy is:
+                    // with a sink, that moves the count inside the object.
+                    var size = obj.Size ?? 0;
+                    await handle.WaitAndRequestCancellationAsync(TransferStatusProgress.FromCallback(size, progress), cancellationToken).ConfigureAwait(false);
+                    progress?.Advance(size);
                 }
                 start = page.NextStartWith;
             } while (!string.IsNullOrEmpty(start));

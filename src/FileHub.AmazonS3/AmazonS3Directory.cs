@@ -718,9 +718,10 @@ namespace FileHub.AmazonS3
                 // keys, so guard with a LIST up-front.
                 if (!overwrite && await s3Dir.ExistsAsync(name, cancellationToken).ConfigureAwait(false))
                     throw new FileAlreadyExistsException(PathUtil.JoinDisplay(s3Dir.Path, name));
-                // The copy is made by S3: no bytes pass through here, so the
-                // progress goes object by object, against a total taken from
-                // one more listing of the prefix.
+                // The copy is made by S3: no bytes pass through here, and S3
+                // does not say how far a copy is. So the progress moves when
+                // an object is done, never inside one, against a total taken
+                // from one more listing of the prefix.
                 var copied = progress == null ? null : new DirectoryCopyProgress(progress, await MeasurePrefixAsync(_prefix, cancellationToken).ConfigureAwait(false));
                 await CopyAllObjectsAsync(_prefix, s3Dir._session.Client, destinationPrefix, cancellationToken, copied).ConfigureAwait(false);
                 copied?.Complete();
