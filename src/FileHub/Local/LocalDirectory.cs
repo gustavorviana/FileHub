@@ -18,11 +18,19 @@ namespace FileHub.Local
         public override DateTime CreationTimeUtc => new DirectoryInfo(Path).CreationTimeUtc;
         public override DateTime LastWriteTimeUtc => new DirectoryInfo(Path).LastWriteTimeUtc;
 
-        internal LocalDirectory(string path, string rootPath, DirectoryEntry parent)
+        /// <summary>
+        /// What copies of this hub's files carry when the call does not say
+        /// (<see cref="LocalHubOptions.CopyMetadata"/>). Handed down from the
+        /// hub's root to every directory opened through it.
+        /// </summary>
+        internal CopyMetadata? DefaultCopyMetadata { get; }
+
+        internal LocalDirectory(string path, string rootPath, DirectoryEntry parent, CopyMetadata? copyMetadata = null)
             : base(GetDirectoryName(path), rootPath)
         {
             Path = path;
             Parent = parent;
+            DefaultCopyMetadata = copyMetadata ?? (parent as LocalDirectory)?.DefaultCopyMetadata;
 
             if (!Directory.Exists(Path))
                 Directory.CreateDirectory(Path);
@@ -384,7 +392,7 @@ namespace FileHub.Local
                 throw new FileHubException($"Failed to rename \"{Path}\" to \"{newName}\".", ex);
             }
 
-            return new LocalDirectory(newPath, RootPath, Parent);
+            return new LocalDirectory(newPath, RootPath, Parent, DefaultCopyMetadata);
         }
 
         public override DirectoryEntry MoveTo(DirectoryEntry directory, string name, bool overwrite = false)

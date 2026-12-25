@@ -58,6 +58,15 @@ namespace FileHub
         public override void Delete() => ThrowIfReadOnly();
         public override FileEntry Rename(string newName) { ThrowIfReadOnly(); return null; }
         public override FileEntry MoveTo(DirectoryEntry directory, string name, IProgress<TransferStatus> progress = null, bool overwrite = false) { ThrowIfReadOnly(); return null; }
+        public override FileEntry MoveTo(DirectoryEntry directory, string name, FileCopyOptions options) { ThrowIfReadOnly(); return null; }
+
+        // Copying only reads this file. With options the copy goes to the
+        // wrapped file, so the options its driver defines are honored and not
+        // silently dropped by the generic stream copy.
+        public override FileEntry CopyTo(DirectoryEntry directory, string name, FileCopyOptions options)
+            => _inner.CopyTo(directory, name, options);
+        public override Task<FileEntry> CopyToAsync(DirectoryEntry directory, string name, FileCopyOptions options, CancellationToken cancellationToken = default)
+            => _inner.CopyToAsync(directory, name, options, cancellationToken);
     }
 
     internal class ReadOnlyDirectoryWrapper : DirectoryEntry

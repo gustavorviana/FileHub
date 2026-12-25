@@ -85,6 +85,14 @@ public class LocalAsyncContractTests
         ["MoveToAsync(DirectoryEntry, String, IProgress<TransferStatus>, Boolean, CancellationToken)"] = (t, ct) => t.A.MoveToAsync(t.Sub, "a.txt", null, false, ct),
         ["MoveToAsync(DirectoryEntry, String, IProgress<TransferStatus>, Boolean, CancellationToken)#progress"] = (t, ct) => t.A.MoveToAsync(t.Sub, "a.txt", NoOpProgress, false, ct),
         ["MoveToAsync(DirectoryEntry, String, IProgress<TransferStatus>, Boolean, CancellationToken)#memory"] = (t, ct) => t.A.MoveToAsync(t.Memory, "a.txt", null, false, ct),
+        ["CopyToAsync(String, FileCopyOptions, CancellationToken)"] = (t, ct) => t.A.CopyToAsync("copy.txt", new FileCopyOptions(), ct),
+        ["CopyToAsync(DirectoryEntry, String, FileCopyOptions, CancellationToken)"] = (t, ct) => t.A.CopyToAsync(t.Sub, "copy.txt", new FileCopyOptions(), ct),
+        ["CopyToAsync(DirectoryEntry, String, FileCopyOptions, CancellationToken)#overwrite"] = (t, ct) => t.A.CopyToAsync(t.Sub, "b.txt", new FileCopyOptions { Overwrite = true }, ct),
+        ["CopyToAsync(DirectoryEntry, String, FileCopyOptions, CancellationToken)#progress"] = (t, ct) => t.A.CopyToAsync(t.Sub, "copy.txt", new LocalCopyOptions { Progress = NoOpProgress }, ct),
+        ["CopyToAsync(DirectoryEntry, String, FileCopyOptions, CancellationToken)#memory"] = (t, ct) => t.A.CopyToAsync(t.Memory, "copy.txt", new LocalCopyOptions(), ct),
+        ["MoveToAsync(DirectoryEntry, String, FileCopyOptions, CancellationToken)"] = (t, ct) => t.A.MoveToAsync(t.Sub, "a.txt", new FileCopyOptions(), ct),
+        ["MoveToAsync(DirectoryEntry, String, FileCopyOptions, CancellationToken)#progress"] = (t, ct) => t.A.MoveToAsync(t.Sub, "a.txt", new LocalCopyOptions { Progress = NoOpProgress }, ct),
+        ["MoveToAsync(DirectoryEntry, String, FileCopyOptions, CancellationToken)#memory"] = (t, ct) => t.A.MoveToAsync(t.Memory, "a.txt", new LocalCopyOptions(), ct),
     };
 
     // GetMetadataAsync does no I/O on the Local driver (it returns an empty

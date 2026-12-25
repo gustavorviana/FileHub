@@ -25,8 +25,13 @@ namespace FileHub.Local
         /// for instance to a volume that holds no extended attributes. The
         /// content of the destination is never touched.
         /// </summary>
-        public static bool TryCopy(SafeFileHandle source, SafeFileHandle destination)
+        public static bool TryCopy(SafeFileHandle source, SafeFileHandle destination,
+            bool extendedAttributes = true, bool accessControl = true)
         {
+            var flags = (extendedAttributes ? CopyFileXattr : 0) | (accessControl ? CopyFileAcl : 0);
+            if (flags == 0)
+                return true;
+
             bool sourceHeld = false, destinationHeld = false;
             try
             {
@@ -34,7 +39,7 @@ namespace FileHub.Local
                 destination.DangerousAddRef(ref destinationHeld);
                 return fcopyfile(
                     source.DangerousGetHandle().ToInt32(), destination.DangerousGetHandle().ToInt32(),
-                    IntPtr.Zero, CopyFileAcl | CopyFileXattr) == 0;
+                    IntPtr.Zero, flags) == 0;
             }
             finally
             {

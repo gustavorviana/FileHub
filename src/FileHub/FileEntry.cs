@@ -143,6 +143,31 @@ namespace FileHub
             return newFile;
         }
 
+        /// <summary>
+        /// Copies the file beside itself, under <paramref name="newName"/>.
+        /// See <see cref="CopyTo(DirectoryEntry, string, FileCopyOptions)"/>.
+        /// </summary>
+        public virtual FileEntry CopyTo(string newName, FileCopyOptions options)
+            => CopyTo(Parent, newName, options);
+
+        /// <summary>
+        /// Copies the file into <paramref name="directory"/> with the options
+        /// given. <c>null</c> options are the defaults: no overwrite, no
+        /// progress. A driver that defines its own options class reads its
+        /// fields from <paramref name="options"/>; the others use
+        /// <see cref="FileCopyOptions.Overwrite"/> and
+        /// <see cref="FileCopyOptions.Progress"/> only.
+        /// </summary>
+        public virtual FileEntry CopyTo(DirectoryEntry directory, string name, FileCopyOptions options)
+            => CopyTo(directory, name, options?.Progress, options?.Overwrite ?? false);
+
+        /// <summary>
+        /// Moves the file into <paramref name="directory"/> with the options
+        /// given. See <see cref="CopyTo(DirectoryEntry, string, FileCopyOptions)"/>.
+        /// </summary>
+        public virtual FileEntry MoveTo(DirectoryEntry directory, string name, FileCopyOptions options)
+            => MoveTo(directory, name, options?.Progress, options?.Overwrite ?? false);
+
         // === Async defaults (wrap sync - cloud drivers override) ===
 
         public virtual Task<Stream> GetReadStreamAsync(CancellationToken cancellationToken = default)
@@ -354,6 +379,18 @@ namespace FileHub
             await DeleteAsync(cancellationToken).ConfigureAwait(false);
             return newFile;
         }
+
+        /// <summary>Asynchronous form of <see cref="CopyTo(string, FileCopyOptions)"/>.</summary>
+        public virtual Task<FileEntry> CopyToAsync(string newName, FileCopyOptions options, CancellationToken cancellationToken = default)
+            => CopyToAsync(Parent, newName, options, cancellationToken);
+
+        /// <summary>Asynchronous form of <see cref="CopyTo(DirectoryEntry, string, FileCopyOptions)"/>.</summary>
+        public virtual Task<FileEntry> CopyToAsync(DirectoryEntry directory, string name, FileCopyOptions options, CancellationToken cancellationToken = default)
+            => CopyToAsync(directory, name, options?.Progress, options?.Overwrite ?? false, cancellationToken);
+
+        /// <summary>Asynchronous form of <see cref="MoveTo(DirectoryEntry, string, FileCopyOptions)"/>.</summary>
+        public virtual Task<FileEntry> MoveToAsync(DirectoryEntry directory, string name, FileCopyOptions options, CancellationToken cancellationToken = default)
+            => MoveToAsync(directory, name, options?.Progress, options?.Overwrite ?? false, cancellationToken);
 
         public virtual Task<FileEntry> RenameAsync(string newName, CancellationToken cancellationToken = default)
         {

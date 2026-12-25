@@ -42,10 +42,27 @@ namespace FileHub.Local
     {
         public DirectoryEntry Root { get; }
 
-        public LocalFileHub(string rootPath)
+        public LocalFileHub(string rootPath) : this(rootPath, options: null)
         {
+        }
+
+        /// <summary>
+        /// Opens a hub on <paramref name="rootPath"/> with the options given.
+        /// <c>null</c> options are the defaults. The options are read here,
+        /// once: changing the object afterwards does not change the hub.
+        /// </summary>
+        /// <exception cref="NotSupportedException">
+        /// <see cref="LocalHubOptions.CopyMetadata"/> names something this
+        /// system cannot carry (see <see cref="CopyMetadata"/>).
+        /// </exception>
+        public LocalFileHub(string rootPath, LocalHubOptions options)
+        {
+            var copyMetadata = options?.CopyMetadata;
+            if (copyMetadata.HasValue)
+                CopyPlan.EnsureSupported(copyMetadata.Value, nameof(options));
+
             var resolved = ResolvePath(rootPath);
-            Root = new LocalDirectory(resolved, rootPath: resolved, parent: null);
+            Root = new LocalDirectory(resolved, rootPath: resolved, parent: null, copyMetadata: copyMetadata);
         }
 
         private static string ResolvePath(string path)

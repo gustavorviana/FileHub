@@ -26,6 +26,8 @@ namespace FileHub.Local
         private const uint MoveFileCopyAllowed = 0x00000002;
         private const uint MoveFileWriteThrough = 0x00000008;
 
+        private const int ErrorNotSameDevice = 17;
+
         /// <summary>
         /// Blocks until the move ends. A canceled or failed move leaves the
         /// source where it was and no partial destination. Failures surface as
@@ -38,6 +40,16 @@ namespace FileHub.Local
         /// </summary>
         public static void Move(string sourcePath, string destinationPath, bool overwrite, bool acrossVolumes,
             IProgress<TransferStatus> progress, CancellationToken cancellationToken)
+            => Move(sourcePath, destinationPath, overwrite, acrossVolumes, copyAllowed: true, progress, cancellationToken);
+
+        /// <summary>
+        /// Without <paramref name="copyAllowed"/> the move is a rename or
+        /// nothing: when the two paths are on different volumes it changes
+        /// nothing and returns <c>false</c>, and the caller copies the file
+        /// its own way.
+        /// </summary>
+        public static bool Move(string sourcePath, string destinationPath, bool overwrite, bool acrossVolumes, bool copyAllowed,
+            IProgress<TransferStatus> progress, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -45,9 +57,9 @@ namespace FileHub.Local
             var destination = Path.GetFullPath(destinationPath);
             var observer = new WindowsFileCopy.Observer(progress, cancellationToken);
 
-            var flags = MoveFileCopyAllowed;
+            var flags = copyAllowed ? MoveFileCopyAllowed : 0u;
             if (overwrite) flags |= MoveFileReplaceExisting;
-            if (acrossVolumes) flags |= MoveFileWriteThrough;
+            if (acrossVolumes && copyAllowed) flags |= MoveFileWriteThrough;
 
             var moved = MoveFileWithProgress(WindowsFileCopy.Extended(source), WindowsFileCopy.Extended(destination),
                 observer.Routine, IntPtr.Zero, flags);
@@ -55,6 +67,8 @@ namespace FileHub.Local
 
             if (!moved)
             {
+                if (!copyAllowed && error == ErrorNotSameDevice)
+                    return false;
                 observer.ThrowIfStopped(error);
                 throw WindowsFileCopy.ExceptionFor(error, source, destination);
             }
@@ -64,6 +78,8 @@ namespace FileHub.Local
                 var length = new FileInfo(destination).Length;
                 progress.Report(new TransferStatus(length, length));
             }
+
+            return true;
         }
 
         [DllImport("kernel32.dll", EntryPoint = "MoveFileWithProgressW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]

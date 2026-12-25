@@ -35,6 +35,36 @@ file.SetText("hi");
 Console.WriteLine(file.ReadAllText());
 ```
 
+## Choosing what a Local copy carries
+
+A copy between two Local locations carries, by default, what the system's own copy carries: on Windows the write time, the attributes and the alternate data streams; on Linux the write time and the permission bits; on macOS all a file has. To carry the same thing everywhere, say what:
+
+```csharp
+using FileHub.Local;
+
+// For every copy of this hub's files (file copies, directory copies, moves that have to copy):
+var hub = new LocalFileHub(@"C:\data", new LocalHubOptions { CopyMetadata = CopyMetadata.All });
+
+// Or for one call:
+file.CopyTo(target, "copy.txt", new LocalCopyOptions
+{
+    Overwrite = true,
+    Metadata = CopyMetadata.Timestamps | CopyMetadata.Permissions,
+});
+```
+
+| `CopyMetadata` | Windows | Linux | macOS |
+|---|---|---|---|
+| `Timestamps` | last write time | last write time | last write time |
+| `Permissions` | read-only, hidden, system | permission bits | permission bits |
+| `ExtendedAttributes` | alternate data streams | `user.*` attributes | extended attributes |
+| `AccessControl` | the file's own entries (not the inherited ones) | POSIX access ACL | access control list |
+
+- A value is a guarantee. A copy that cannot carry what was named fails with `FileHubException` and leaves no copy behind; a value the system cannot honor at all is refused with `NotSupportedException` before anything changes. Outside Windows, choosing a value needs the `net8.0` build.
+- A move inside one volume is a rename and keeps all the file has; the choice applies when the move has to copy.
+- Other destinations (S3, FTP, memory) take `Overwrite` and `Progress` and ignore `Metadata`.
+- Directory copies have no per-call options: they use the hub's `CopyMetadata`.
+
 ## Other drivers
 
 | Backend | Package |
