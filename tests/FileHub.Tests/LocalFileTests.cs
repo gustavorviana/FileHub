@@ -491,6 +491,43 @@ public class LocalFileTests
         Assert.Equal("kept", File.ReadAllText(Path.Combine(temp.Path, "dst", "a.txt")));
     }
 
+    // A folder that cannot be changed gives up none of its names: the move
+    // is refused before anything is written, so the destination stays too.
+    [UnixOnlyTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+    public async Task MoveTo_WithOverwrite_OutOfAFolderThatCannotBeChanged_KeepsBoth(bool async)
+    {
+        // The superuser is not held back by permission bits.
+        if (Environment.UserName == "root")
+            return;
+
+        using var temp = new TempDirectory();
+        var root = NewRoot(temp);
+        var locked = root.CreateDirectory("locked");
+        var src = locked.CreateFile("a.txt");
+        src.SetText("new");
+        var dst = root.CreateDirectory("dst");
+        dst.CreateFile("a.txt").SetText("kept");
+        File.SetUnixFileMode(locked.Path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+        try
+        {
+            if (async)
+                await Assert.ThrowsAnyAsync<Exception>(() => src.MoveToAsync(dst, "a.txt", progress: null, overwrite: true));
+            else
+                Assert.ThrowsAny<Exception>(() => src.MoveTo(dst, "a.txt", progress: null, overwrite: true));
+
+            Assert.Equal("new", File.ReadAllText(src.Path));
+            Assert.Equal("kept", File.ReadAllText(Path.Combine(temp.Path, "dst", "a.txt")));
+        }
+        finally
+        {
+            File.SetUnixFileMode(locked.Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
     [Fact]
     public void MoveTo_OntoExistingDirectory_ThrowsEvenWhenOverwrite_AndKeepsDirectory()
     {
