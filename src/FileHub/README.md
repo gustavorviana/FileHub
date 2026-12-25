@@ -51,6 +51,9 @@ file.CopyTo(target, "copy.txt", new LocalCopyOptions
     Overwrite = true,
     Metadata = CopyMetadata.Timestamps | CopyMetadata.Permissions,
 });
+
+// A directory has its own options class:
+directory.CopyTo(target, "copy", new LocalDirectoryCopyOptions { Metadata = CopyMetadata.All });
 ```
 
 | `CopyMetadata` | Windows | Linux | macOS |
@@ -63,7 +66,23 @@ file.CopyTo(target, "copy.txt", new LocalCopyOptions
 - A value is a guarantee. A copy that cannot carry what was named fails with `FileHubException` and leaves no copy behind; a value the system cannot honor at all is refused with `NotSupportedException` before anything changes. Outside Windows, choosing a value needs the `net8.0` build.
 - A move inside one volume is a rename and keeps all the file has; the choice applies when the move has to copy.
 - Other destinations (S3, FTP, memory) take `Overwrite` and `Progress` and ignore `Metadata`.
-- Directory copies have no per-call options: they use the hub's `CopyMetadata`.
+- In a directory copy the choice applies to the files. The directories of the copy are created as new ones and do not take the times, permissions or access control of the ones they were copied from.
+
+## Copying a directory with progress
+
+Every driver takes `DirectoryCopyOptions` in `DirectoryEntry.CopyTo` / `CopyToAsync`: `Overwrite` (merge into a directory that already exists) and `Progress`.
+
+```csharp
+var progress = new Progress<TransferStatus>(s => Console.Write($"\r{s.PercentComplete}%"));
+
+await directory.CopyToAsync(target, "copy", new DirectoryCopyOptions { Overwrite = true, Progress = progress }, cancellationToken);
+```
+
+- The reports are about the whole directory, subdirectories included: bytes copied so far out of the bytes of every file.
+- The total is measured before the copy starts, by listing the directory once more (on S3, one more `LIST` request per thousand objects). Without a `Progress` that listing is not made.
+- The total is the size the directory had when the copy started. When files change during the copy the reports follow what is being copied, and the last one always has the two numbers equal.
+- A copy made by the storage service itself (S3 or OCI, same account) reports once per file, not per chunk.
+- Canceling stops the copy where it is. The files already copied stay in the destination: a directory copy is not undone.
 
 ## Other drivers
 

@@ -473,7 +473,16 @@ namespace FileHub.Local
         }
 
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false)
+            => CopyTree(directory, name, options: null, overwrite, progress: null);
+
+        public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, DirectoryCopyOptions options)
+            => CopyTree(directory, name, options, options?.Overwrite ?? false, options?.Progress);
+
+        // Sync twin of CopyTreeAsync — keep the two in step.
+        private DirectoryEntry CopyTree(DirectoryEntry directory, string name, DirectoryCopyOptions options, bool overwrite, IProgress<TransferStatus> progress)
         {
+            if (directory == null) throw new ArgumentNullException(nameof(directory));
+            var metadata = MetadataFor(directory, options);
             if (directory is LocalDirectory localDir)
                 ThrowIfCopyIntoSelf(localDir, name);
 
@@ -483,9 +492,64 @@ namespace FileHub.Local
             if (!overwrite && directory.Exists(name))
                 throw new FileAlreadyExistsException(directory.CombineChildPath(name));
 
+            // Measured before the destination exists, so a copy into a folder
+            // that sits beside the files never counts itself.
+            var tree = progress == null ? null : new DirectoryCopyProgress(progress, MeasureTree(Path, CancellationToken.None));
             var newDir = directory.CreateDirectory(name);
-            CopyContents(this, newDir, overwrite);
+            DirectoryTreeCopy.CopyContents(this, newDir, FileOptionsFor(overwrite, tree, metadata), tree);
+            tree?.Complete();
             return newDir;
+        }
+
+        // What the files of a copy into this directory carry: the call's own
+        // choice first, then the choice of the hub this directory belongs to,
+        // then none (null: what the system's own copy carries). Only a Local
+        // destination can hold any of it. A choice this system cannot honor
+        // is refused here, before anything is created.
+        private CopyMetadata? MetadataFor(DirectoryEntry directory, DirectoryCopyOptions options)
+        {
+            if (!(directory is LocalDirectory))
+                return null;
+
+            var requested = (options as LocalDirectoryCopyOptions)?.Metadata ?? DefaultCopyMetadata;
+            if (requested.HasValue)
+                CopyPlan.EnsureSupported(requested.Value, nameof(options));
+            return requested;
+        }
+
+        // One options object for every file of the copy: the progress sink is
+        // the directory's, which tells the files apart itself.
+        private static FileCopyOptions FileOptionsFor(bool overwrite, DirectoryCopyProgress tree, CopyMetadata? metadata)
+            => new LocalCopyOptions { Overwrite = overwrite, Progress = tree, Metadata = metadata };
+
+        // Bytes of every file under the path, for the progress total. Reads
+        // the listings only, and leaves the links out as the copy does.
+        private static long MeasureTree(string path, CancellationToken cancellationToken)
+        {
+            long total = 0;
+            var directory = new DirectoryInfo(path);
+            foreach (var file in directory.EnumerateFiles())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ShouldSkipLink(file)) continue;
+                try
+                {
+                    total += file.Length;
+                }
+                catch (FileNotFoundException)
+                {
+                    // Gone since it was listed: nothing of it will be copied.
+                }
+            }
+
+            foreach (var subDir in directory.EnumerateDirectories())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!ShouldSkipLink(subDir))
+                    total += MeasureTree(subDir.FullName, cancellationToken);
+            }
+
+            return total;
         }
 
         private void ThrowIfCopyIntoSelf(LocalDirectory destination, string name)
@@ -589,14 +653,29 @@ namespace FileHub.Local
         }
 
         public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
-            => Task.Run(() =>
+            => CopyTreeAsync(directory, name, options: null, overwrite, progress: null, cancellationToken);
+
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, CancellationToken cancellationToken = default)
+            => CopyTreeAsync(directory, name, options, options?.Overwrite ?? false, options?.Progress, cancellationToken);
+
+        // The walk is cancellable between entries, and each file goes through
+        // LocalFile.CopyToAsync, cancellable between chunks.
+        private Task<DirectoryEntry> CopyTreeAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, bool overwrite, IProgress<TransferStatus> progress, CancellationToken cancellationToken)
+            => Task.Run(async () =>
             {
+                if (directory == null) throw new ArgumentNullException(nameof(directory));
+                var metadata = MetadataFor(directory, options);
                 if (directory is LocalDirectory localDir)
                     ThrowIfCopyIntoSelf(localDir, name);
 
-                // The base walk is cancellable between entries; each file goes
-                // through LocalFile.CopyToAsync (overlapped streams).
-                return base.CopyToAsync(directory, name, overwrite, cancellationToken);
+                if (!overwrite && await directory.ExistsAsync(name, cancellationToken).ConfigureAwait(false))
+                    throw new FileAlreadyExistsException(directory.CombineChildPath(name));
+
+                var tree = progress == null ? null : new DirectoryCopyProgress(progress, MeasureTree(Path, cancellationToken));
+                var newDir = await directory.CreateDirectoryAsync(name, cancellationToken).ConfigureAwait(false);
+                await DirectoryTreeCopy.CopyContentsAsync(this, newDir, FileOptionsFor(overwrite, tree, metadata), tree, cancellationToken).ConfigureAwait(false);
+                tree?.Complete();
+                return newDir;
             }, cancellationToken);
 
         // Listings are materialized on the pool — the OS enumeration, the sort
@@ -698,18 +777,6 @@ namespace FileHub.Local
         private static bool ShouldSkipLink(FileSystemInfo info)
         {
             return (info.Attributes & FileAttributes.ReparsePoint) != 0;
-        }
-
-        private static void CopyContents(DirectoryEntry source, DirectoryEntry destination, bool overwrite)
-        {
-            foreach (var file in source.GetFiles())
-                file.CopyTo(destination, file.Name, progress: null, overwrite: overwrite);
-
-            foreach (var subDir in source.GetDirectories())
-            {
-                var newSubDir = destination.CreateDirectory(subDir.Name);
-                CopyContents(subDir, newSubDir, overwrite);
-            }
         }
 
         private static string GetDirectoryName(string path)

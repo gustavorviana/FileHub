@@ -675,7 +675,16 @@ namespace FileHub.AmazonS3
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false)
             => SyncBridge.Run(ct => CopyToAsync(directory, name, overwrite, ct));
 
-        public override async Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
+        public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, DirectoryCopyOptions options)
+            => SyncBridge.Run(ct => CopyToAsync(directory, name, options, ct));
+
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
+            => CopyTreeAsync(directory, name, overwrite, progress: null, cancellationToken);
+
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, CancellationToken cancellationToken = default)
+            => CopyTreeAsync(directory, name, options?.Overwrite ?? false, options?.Progress, cancellationToken);
+
+        private async Task<DirectoryEntry> CopyTreeAsync(DirectoryEntry directory, string name, bool overwrite, IProgress<TransferStatus> progress, CancellationToken cancellationToken)
         {
             // A separator means the tail is the real name and the rest is a
             // path — resolve/create that subdirectory under the destination and
@@ -685,7 +694,7 @@ namespace FileHub.AmazonS3
                 if (NestedPath.TrySplitLeaf(name, out var subPath, out var leaf))
                 {
                     var deeper = await directory.CreateDirectoryAsync(subPath, cancellationToken).ConfigureAwait(false);
-                    return await CopyToAsync(deeper, leaf, overwrite, cancellationToken).ConfigureAwait(false);
+                    return await CopyTreeAsync(deeper, leaf, overwrite, progress, cancellationToken).ConfigureAwait(false);
                 }
                 name = leaf;
             }
@@ -709,16 +718,31 @@ namespace FileHub.AmazonS3
                 // keys, so guard with a LIST up-front.
                 if (!overwrite && await s3Dir.ExistsAsync(name, cancellationToken).ConfigureAwait(false))
                     throw new FileAlreadyExistsException(PathUtil.JoinDisplay(s3Dir.Path, name));
-                await CopyAllObjectsAsync(_prefix, s3Dir._session.Client, destinationPrefix, cancellationToken).ConfigureAwait(false);
+                // The copy is made by S3: no bytes pass through here, so the
+                // progress goes object by object, against a total taken from
+                // one more listing of the prefix.
+                var copied = progress == null ? null : new DirectoryCopyProgress(progress, await MeasurePrefixAsync(_prefix, cancellationToken).ConfigureAwait(false));
+                await CopyAllObjectsAsync(_prefix, s3Dir._session.Client, destinationPrefix, cancellationToken, copied).ConfigureAwait(false);
+                copied?.Complete();
                 return new AmazonS3Directory(s3Dir, name);
             }
 
             if (!overwrite && await directory.ExistsAsync(name, cancellationToken).ConfigureAwait(false))
                 throw new FileAlreadyExistsException(PathUtil.JoinDisplay(directory.Path, name));
 
-            var newDir = await directory.CreateDirectoryAsync(name, cancellationToken).ConfigureAwait(false);
-            CopyContentsGeneric(this, newDir, overwrite);
-            return newDir;
+            if (progress == null)
+            {
+                var newDir = await directory.CreateDirectoryAsync(name, cancellationToken).ConfigureAwait(false);
+                CopyContentsGeneric(this, newDir, overwrite);
+                return newDir;
+            }
+
+            // Measured before the destination exists.
+            var tree = new DirectoryCopyProgress(progress, await DirectoryTreeCopy.MeasureAsync(this, cancellationToken).ConfigureAwait(false));
+            var target = await directory.CreateDirectoryAsync(name, cancellationToken).ConfigureAwait(false);
+            await DirectoryTreeCopy.CopyContentsAsync(this, target, new FileCopyOptions { Overwrite = overwrite, Progress = tree }, tree, cancellationToken).ConfigureAwait(false);
+            tree.Complete();
+            return target;
         }
 
         // === Helpers ===
@@ -828,7 +852,23 @@ namespace FileHub.AmazonS3
             keys.Clear();
         }
 
-        private async Task CopyAllObjectsAsync(string sourcePrefix, IS3Client destinationClient, string destinationPrefix, CancellationToken cancellationToken)
+        // Bytes of every object under the prefix: the total of a directory
+        // copy's progress. One LIST request per thousand objects.
+        private async Task<long> MeasurePrefixAsync(string prefix, CancellationToken cancellationToken)
+        {
+            long total = 0;
+            string continuationToken = null;
+            do
+            {
+                var page = await _session.Client.ListObjectsAsync(prefix, delimiter: null, limit: null, continuationToken: continuationToken, startAfter: null, cancellationToken).ConfigureAwait(false);
+                foreach (var obj in page.Objects)
+                    total += obj.Size ?? 0;
+                continuationToken = page.NextContinuationToken;
+            } while (!string.IsNullOrEmpty(continuationToken));
+            return total;
+        }
+
+        private async Task CopyAllObjectsAsync(string sourcePrefix, IS3Client destinationClient, string destinationPrefix, CancellationToken cancellationToken, DirectoryCopyProgress progress = null)
         {
             var sourceClient = _session.Client;
             string continuationToken = null;
@@ -848,6 +888,7 @@ namespace FileHub.AmazonS3
                         metadataReplace: false,
                         options: null,
                         cancellationToken).ConfigureAwait(false);
+                    progress?.Advance(obj.Size ?? 0);
                 }
                 continuationToken = page.NextContinuationToken;
             } while (!string.IsNullOrEmpty(continuationToken));

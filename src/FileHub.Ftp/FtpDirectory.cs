@@ -559,7 +559,16 @@ namespace FileHub.Ftp
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false)
             => SyncBridge.Run(ct => CopyToAsync(directory, name, overwrite, ct));
 
-        public override async Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
+        public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, DirectoryCopyOptions options)
+            => SyncBridge.Run(ct => CopyToAsync(directory, name, options, ct));
+
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
+            => CopyTreeAsync(directory, name, overwrite, progress: null, cancellationToken);
+
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, CancellationToken cancellationToken = default)
+            => CopyTreeAsync(directory, name, options?.Overwrite ?? false, options?.Progress, cancellationToken);
+
+        private async Task<DirectoryEntry> CopyTreeAsync(DirectoryEntry directory, string name, bool overwrite, IProgress<TransferStatus> progress, CancellationToken cancellationToken)
         {
             if (directory is FtpDirectory ftpDir
                 && FtpSessionTarget.SameConnection(ftpDir._session.Client, _session.Client))
@@ -583,8 +592,12 @@ namespace FileHub.Ftp
             // connection — do a generic recursive copy. Each file leaf streams
             // via FtpFile.CopyToAsync (temp-file spill on the same connection);
             // the whole walk stays async and honors the cancellation token.
+            // The total is measured before the destination exists, from the
+            // sizes the server's listings give.
+            var tree = progress == null ? null : new DirectoryCopyProgress(progress, await DirectoryTreeCopy.MeasureAsync(this, cancellationToken).ConfigureAwait(false));
             var newDir = await directory.CreateDirectoryAsync(name, cancellationToken).ConfigureAwait(false);
-            await CopyContentsAsync(this, newDir, overwrite, cancellationToken).ConfigureAwait(false);
+            await DirectoryTreeCopy.CopyContentsAsync(this, newDir, new FileCopyOptions { Overwrite = overwrite, Progress = tree }, tree, cancellationToken).ConfigureAwait(false);
+            tree?.Complete();
             return newDir;
         }
 
@@ -597,27 +610,6 @@ namespace FileHub.Ftp
             if (string.IsNullOrEmpty(_path) || _path == "/") return false;
             var prefix = _path.EndsWith("/") ? _path : _path + "/";
             return destination.StartsWith(prefix, StringComparison.Ordinal);
-        }
-
-        private static async Task CopyContentsAsync(DirectoryEntry source, DirectoryEntry destination, bool overwrite, CancellationToken cancellationToken)
-        {
-#if NET8_0_OR_GREATER
-            await foreach (var file in source.GetFilesAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
-                await file.CopyToAsync(destination, file.Name, overwrite: overwrite, cancellationToken: cancellationToken).ConfigureAwait(false);
-            await foreach (var subDir in source.GetDirectoriesAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
-            {
-                var newSubDir = await destination.CreateDirectoryAsync(subDir.Name, cancellationToken).ConfigureAwait(false);
-                await CopyContentsAsync(subDir, newSubDir, overwrite, cancellationToken).ConfigureAwait(false);
-            }
-#else
-            foreach (var file in await source.GetFilesAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
-                await file.CopyToAsync(destination, file.Name, overwrite: overwrite, cancellationToken: cancellationToken).ConfigureAwait(false);
-            foreach (var subDir in await source.GetDirectoriesAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
-            {
-                var newSubDir = await destination.CreateDirectoryAsync(subDir.Name, cancellationToken).ConfigureAwait(false);
-                await CopyContentsAsync(subDir, newSubDir, overwrite, cancellationToken).ConfigureAwait(false);
-            }
-#endif
         }
     }
 }

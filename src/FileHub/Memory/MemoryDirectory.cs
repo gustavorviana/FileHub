@@ -208,6 +208,12 @@ namespace FileHub.Memory
             return Task.FromResult(CopyTo(directory, name, overwrite));
         }
 
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(CopyTo(directory, name, options));
+        }
+
         public override IEnumerable<DirectoryEntry> GetDirectories(string searchPattern = "*")
         {
             return FilterByPattern(_directories.Keys, searchPattern)
@@ -340,6 +346,12 @@ namespace FileHub.Memory
         }
 
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false)
+            => CopyTree(directory, name, overwrite, progress: null);
+
+        public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, DirectoryCopyOptions options)
+            => CopyTree(directory, name, options?.Overwrite ?? false, options?.Progress);
+
+        private DirectoryEntry CopyTree(DirectoryEntry directory, string name, bool overwrite, IProgress<TransferStatus> progress)
         {
             if (directory is MemoryDirectory destParent)
             {
@@ -360,11 +372,15 @@ namespace FileHub.Memory
             if (!overwrite && directory.Exists(name))
                 throw new FileAlreadyExistsException(directory.CombineChildPath(name));
 
+            // Measured before the destination exists, so a copy into a
+            // directory that sits beside the files never counts itself.
+            var tree = progress == null ? null : new DirectoryCopyProgress(progress, DirectoryTreeCopy.Measure(this));
             var newDir = directory.CreateDirectory(name);
             if (newDir is MemoryDirectory memDir)
-                CopyContentsTo(this, memDir);
+                CopyContentsTo(this, memDir, tree);
             else
-                CopyContentsGeneric(this, newDir, overwrite);
+                DirectoryTreeCopy.CopyContents(this, newDir, new FileCopyOptions { Overwrite = overwrite, Progress = tree }, tree);
+            tree?.Complete();
             return newDir;
         }
 
@@ -403,28 +419,20 @@ namespace FileHub.Memory
             }
         }
 
-        private static void CopyContentsTo(MemoryDirectory source, MemoryDirectory destination)
+        private static void CopyContentsTo(MemoryDirectory source, MemoryDirectory destination, DirectoryCopyProgress progress = null)
         {
             foreach (var kvp in source._files)
-                destination._files[kvp.Key] = kvp.Value.Clone();
+            {
+                var copy = kvp.Value.Clone();
+                destination._files[kvp.Key] = copy;
+                progress?.Advance(copy.Stream.Length);
+            }
 
             foreach (var kvp in source._directories)
             {
                 var subDir = new MemoryDirectory(kvp.Key, destination);
-                CopyContentsTo(kvp.Value, subDir);
+                CopyContentsTo(kvp.Value, subDir, progress);
                 destination._directories[kvp.Key] = subDir;
-            }
-        }
-
-        private static void CopyContentsGeneric(DirectoryEntry source, DirectoryEntry destination, bool overwrite)
-        {
-            foreach (var file in source.GetFiles())
-                file.CopyTo(destination, file.Name, progress: null, overwrite: overwrite);
-
-            foreach (var subDir in source.GetDirectories())
-            {
-                var newSubDir = destination.CreateDirectory(subDir.Name);
-                CopyContentsGeneric(subDir, newSubDir, overwrite);
             }
         }
 

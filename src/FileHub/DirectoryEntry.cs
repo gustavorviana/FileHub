@@ -232,6 +232,50 @@ namespace FileHub
         public virtual DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false)
             => SyncBridge.Run(ct => CopyToAsync(directory, name, overwrite, ct));
 
+        /// <summary>
+        /// Copies this directory into <paramref name="directory"/> with the
+        /// options given. <c>null</c> options are the defaults: no overwrite,
+        /// no progress. A driver that defines its own options class reads its
+        /// fields from <paramref name="options"/>; the others use
+        /// <see cref="DirectoryCopyOptions.Overwrite"/> and
+        /// <see cref="DirectoryCopyOptions.Progress"/> only.
+        /// <para>
+        /// Base implementation: the copy itself is
+        /// <see cref="CopyTo(DirectoryEntry, string, bool)"/>, so whatever a
+        /// driver checks and does there holds here too, and the progress sink
+        /// gets one report when it has finished. Drivers override to report as
+        /// the copy goes.
+        /// </para>
+        /// </summary>
+        public virtual DirectoryEntry CopyTo(DirectoryEntry directory, string name, DirectoryCopyOptions options)
+        {
+            var overwrite = options?.Overwrite ?? false;
+            var progress = options?.Progress;
+            if (progress == null)
+                return CopyTo(directory, name, overwrite);
+
+            if (directory == null) throw new ArgumentNullException(nameof(directory));
+            var total = DirectoryTreeCopy.Measure(this);
+            var copied = CopyTo(directory, name, overwrite);
+            progress.Report(new TransferStatus(total, total));
+            return copied;
+        }
+
+        /// <summary>Asynchronous form of <see cref="CopyTo(DirectoryEntry, string, DirectoryCopyOptions)"/>.</summary>
+        public virtual async Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, CancellationToken cancellationToken = default)
+        {
+            var overwrite = options?.Overwrite ?? false;
+            var progress = options?.Progress;
+            if (progress == null)
+                return await CopyToAsync(directory, name, overwrite, cancellationToken).ConfigureAwait(false);
+
+            if (directory == null) throw new ArgumentNullException(nameof(directory));
+            var total = await DirectoryTreeCopy.MeasureAsync(this, cancellationToken).ConfigureAwait(false);
+            var copied = await CopyToAsync(directory, name, overwrite, cancellationToken).ConfigureAwait(false);
+            progress.Report(new TransferStatus(total, total));
+            return copied;
+        }
+
         public virtual async Task<FileEntry> CreateFileAsync(string name, bool overwrite, CancellationToken cancellationToken = default)
         {
             ThrowIfReadOnly();

@@ -204,5 +204,8 @@ namespace FileHub
         public override DirectoryEntry Rename(string newName) { ThrowIfReadOnly(); return null; }
         public override DirectoryEntry MoveTo(DirectoryEntry directory, string name, bool overwrite = false) { ThrowIfReadOnly(); return null; }
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false) { ThrowIfReadOnly(); return null; }
+        // Refused before the tree is measured for the progress total.
+        public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, DirectoryCopyOptions options) { ThrowIfReadOnly(); return null; }
+        public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, CancellationToken cancellationToken = default) { ThrowIfReadOnly(); return Task.FromResult<DirectoryEntry>(null); }
     }
 }
