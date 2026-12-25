@@ -17,5 +17,11 @@ internal interface IOciWorkRequestHandle
     Task CancelAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<OciWorkRequestError>> GetErrorsAsync(CancellationToken cancellationToken = default);
     Task<(WorkRequest.StatusEnum Status, float? PercentComplete)> GetStatusAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Waits until the work request reaches a terminal state.
+    /// <paramref name="progress"/> gets the percentage completed, from 0 to
+    /// 100, as the service reports it.
+    /// </summary>
     Task<WorkRequest.StatusEnum> WaitForTerminalStateAsync(IProgress<float>? progress, CancellationToken cancellationToken = default);
 }

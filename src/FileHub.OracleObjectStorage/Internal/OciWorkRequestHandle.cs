@@ -74,7 +74,19 @@ internal sealed class OciWorkRequestHandle : IOciWorkRequestHandle
     /// Canceling the supplied token stops only the local wait. It does not
     /// request cancellation of the remote OCI operation.
     /// </summary>
-    public async Task<OciStatusEnum> WaitForTerminalStateAsync(IProgress<float>? progress, CancellationToken cancellationToken = default)
+    public Task<OciStatusEnum> WaitForTerminalStateAsync(IProgress<float>? progress, CancellationToken cancellationToken = default)
+        => WaitForTerminalStateAsync(GetStatusAsync, Id, progress, cancellationToken);
+
+    /// <summary>
+    /// The wait itself, over any source of the work request's state.
+    /// <paramref name="progress"/> gets the percentage the service reports,
+    /// from 0 to 100, unchanged.
+    /// </summary>
+    internal static async Task<OciStatusEnum> WaitForTerminalStateAsync(
+        Func<CancellationToken, Task<(OciStatusEnum Status, float? PercentComplete)>> getStatus,
+        string id,
+        IProgress<float>? progress,
+        CancellationToken cancellationToken)
     {
         var delay = InitialPollingDelay;
 
@@ -82,14 +94,14 @@ internal sealed class OciWorkRequestHandle : IOciWorkRequestHandle
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var (status, percentComplete) = await GetStatusAsync(cancellationToken).ConfigureAwait(false);
+            var (status, percentComplete) = await getStatus(cancellationToken).ConfigureAwait(false);
 
             if (status == OciStatusEnum.UnknownEnumValue)
-                throw new InvalidOperationException($"OCI work request \"{Id}\" returned an unknown status.");
+                throw new InvalidOperationException($"OCI work request \"{id}\" returned an unknown status.");
 
             var hasProgressToReport = progress != null && percentComplete.HasValue;
             if (hasProgressToReport)
-                progress!.Report(percentComplete!.Value / 100);
+                progress!.Report(percentComplete!.Value);
 
             if (IsTerminal(status))
                 return status;
