@@ -92,7 +92,7 @@ await directory.CopyToAsync(target, "copy", new DirectoryCopyOptions { Overwrite
 - The total is the size the directory had when the copy started. When files change during the copy the reports follow what is being copied, and the last one always has the two numbers equal.
 - **Progress inside a file** depends on who copies. When the bytes pass through your process (Local, FTP, a copy to another driver) the count moves chunk by chunk. When the storage service makes the copy itself (same account):
   - **Oracle Object Storage:** the count moves inside each file, as the service reports how far its copy is.
-  - **Amazon S3:** not supported. S3 does not report how far a copy is, so the count moves once per file, when that file is done. A directory of a few large files shows long pauses and then jumps. It is not an error.
+  - **Amazon S3:** not supported. S3 does not report how far a copy is, so the count moves once per file, when that file is done. A directory of a few large files shows long pauses and then jumps. It is not an error. The same holds for the copy of a single file: one report, at the end.
 - Canceling stops the copy where it is. The files already copied stay in the destination: a directory copy is not undone.
 
 ## Other drivers

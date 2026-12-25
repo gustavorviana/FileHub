@@ -672,15 +672,60 @@ namespace FileHub.AmazonS3
             return newDir;
         }
 
+        /// <summary>
+        /// Copies the directory and everything under it into
+        /// <paramref name="directory"/>. No progress is reported and no request is
+        /// made besides the ones the copy needs. For progress, and what it costs,
+        /// see <see cref="CopyToAsync(DirectoryEntry, string, DirectoryCopyOptions, CancellationToken)"/>.
+        /// </summary>
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, bool overwrite = false)
             => SyncBridge.Run(ct => CopyToAsync(directory, name, overwrite, ct));
 
+        /// <summary>
+        /// Copies the directory and everything under it into
+        /// <paramref name="directory"/>, with the options given.
+        /// <para>
+        /// <b>Setting <see cref="DirectoryCopyOptions.Progress"/> costs more
+        /// requests, and Amazon S3 charges per request:</b> the prefix is listed
+        /// one more time before the copy starts. <b>There is no progress inside an
+        /// object when S3 makes the copy:</b> the count moves once per object, when
+        /// that object is done. It is not an error. See
+        /// <see cref="CopyToAsync(DirectoryEntry, string, DirectoryCopyOptions, CancellationToken)"/>.
+        /// </para>
+        /// </summary>
         public override DirectoryEntry CopyTo(DirectoryEntry directory, string name, DirectoryCopyOptions options)
             => SyncBridge.Run(ct => CopyToAsync(directory, name, options, ct));
 
+        /// <summary>
+        /// Copies the directory and everything under it into
+        /// <paramref name="directory"/>. No progress is reported and no request is
+        /// made besides the ones the copy needs. For progress, and what it costs,
+        /// see <see cref="CopyToAsync(DirectoryEntry, string, DirectoryCopyOptions, CancellationToken)"/>.
+        /// </summary>
         public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, bool overwrite = false, CancellationToken cancellationToken = default)
             => CopyTreeAsync(directory, name, overwrite, progress: null, cancellationToken);
 
+        /// <summary>
+        /// Copies the directory and everything under it into
+        /// <paramref name="directory"/>, with the options given.
+        /// <para>
+        /// <b>Setting <see cref="DirectoryCopyOptions.Progress"/> costs more
+        /// requests, and Amazon S3 charges per request.</b> To know the total, the
+        /// prefix is listed one more time before the copy starts: one <c>LIST</c>
+        /// request per thousand objects. When the copy goes to another driver or to
+        /// other credentials, each directory is listed one more time instead.
+        /// Without a sink no extra request is made: the copy costs the same as the
+        /// overload that takes <c>overwrite</c>.
+        /// </para>
+        /// <para>
+        /// <b>No progress inside an object when S3 makes the copy.</b> When the
+        /// destination is an S3 directory reached with the same credentials, each
+        /// object is one <c>CopyObject</c> request that S3 runs on its side, and S3
+        /// does not say how far it is. The count then moves once per object, when
+        /// that object is done: a directory of a few large objects shows long
+        /// pauses and then jumps. It is not an error.
+        /// </para>
+        /// </summary>
         public override Task<DirectoryEntry> CopyToAsync(DirectoryEntry directory, string name, DirectoryCopyOptions options, CancellationToken cancellationToken = default)
             => CopyTreeAsync(directory, name, options?.Overwrite ?? false, options?.Progress, cancellationToken);
 

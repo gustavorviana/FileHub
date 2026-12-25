@@ -260,9 +260,29 @@ namespace FileHub.AmazonS3
             return this;
         }
 
+        /// <summary>
+        /// Moves the object into <paramref name="directory"/>: S3 has no move, so
+        /// the object is copied and the original is deleted afterwards.
+        /// <para>
+        /// <b>No progress inside the object when S3 makes the copy</b> (destination
+        /// reached with the same credentials): <paramref name="progress"/> receives
+        /// a single report, when the copy is done. It is not an error. See
+        /// <see cref="CopyToAsync(DirectoryEntry, string, IProgress{TransferStatus}, bool, CancellationToken)"/>.
+        /// </para>
+        /// </summary>
         public override FileEntry MoveTo(DirectoryEntry directory, string name, IProgress<TransferStatus> progress = null, bool overwrite = false)
             => SyncBridge.Run(ct => MoveToAsync(directory, name, progress, overwrite, ct));
 
+        /// <summary>
+        /// Moves the object into <paramref name="directory"/>: S3 has no move, so
+        /// the object is copied and the original is deleted afterwards.
+        /// <para>
+        /// <b>No progress inside the object when S3 makes the copy</b> (destination
+        /// reached with the same credentials): <paramref name="progress"/> receives
+        /// a single report, when the copy is done. It is not an error. See
+        /// <see cref="CopyToAsync(DirectoryEntry, string, IProgress{TransferStatus}, bool, CancellationToken)"/>.
+        /// </para>
+        /// </summary>
         public override async Task<FileEntry> MoveToAsync(DirectoryEntry directory, string name, IProgress<TransferStatus> progress = null, bool overwrite = false, CancellationToken cancellationToken = default)
         {
             ThrowIfReadOnly();
@@ -343,9 +363,34 @@ namespace FileHub.AmazonS3
             };
         }
 
+        /// <summary>
+        /// Copies the object into <paramref name="directory"/>.
+        /// <para>
+        /// <b>No progress inside the object when S3 makes the copy</b> (destination
+        /// reached with the same credentials): <paramref name="progress"/> receives
+        /// a single report, when the object is done. It is not an error. See
+        /// <see cref="CopyToAsync(DirectoryEntry, string, IProgress{TransferStatus}, bool, CancellationToken)"/>.
+        /// </para>
+        /// </summary>
         public override FileEntry CopyTo(DirectoryEntry directory, string name, IProgress<TransferStatus> progress = null, bool overwrite = false)
             => SyncBridge.Run(ct => CopyToAsync(directory, name, progress, overwrite, ct));
 
+        /// <summary>
+        /// Copies the object into <paramref name="directory"/>.
+        /// <para>
+        /// <b>No progress inside the object when S3 makes the copy.</b> When the
+        /// destination is an S3 directory reached with the same credentials, the
+        /// copy is one <c>CopyObject</c> request that S3 runs on its side, and S3
+        /// does not say how far it is. <paramref name="progress"/> then receives a
+        /// single report, when the object is done: a large object shows a long
+        /// pause and then its whole size. It is not an error.
+        /// </para>
+        /// <para>
+        /// Into any other destination the content passes through this process and
+        /// <paramref name="progress"/> moves as the bytes go, one report per
+        /// block of up to 1 MiB.
+        /// </para>
+        /// </summary>
         public override async Task<FileEntry> CopyToAsync(DirectoryEntry directory, string name, IProgress<TransferStatus> progress = null, bool overwrite = false, CancellationToken cancellationToken = default)
         {
             // A separator means the tail is the real name and the rest is a

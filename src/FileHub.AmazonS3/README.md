@@ -39,7 +39,10 @@ Always `using` or register as a singleton — the hub owns the AWSSDK HTTP clien
 - Mutable, dirty-tracked metadata (`Content-Type`, `StorageClass`, `ServerSideEncryption`, user-metadata tags) applied automatically on the next write/copy.
 - Lazy stubs — `OpenFile(name, createIfNotExists: true)` / `CreateFile("a/b/c.txt")` cost zero server calls until you actually write.
 - Directory copies with progress over the whole tree (`DirectoryCopyOptions.Progress`). **This costs more requests:** to know the total, the prefix is listed one more time before the copy starts (one `LIST` request per thousand objects; one listing per directory when the copy goes to another driver or account). Without `Progress` no extra request is made.
-- **No progress inside a file** when S3 makes the copy (same account): S3 does not report how far a copy is, so the count of a directory copy moves once per object, when that object is done. A few large objects show long pauses and then jumps; it is not an error.
+- **No progress inside a file** when S3 makes the copy (same account): S3 does not report how far a copy is. It is not an error, but the reports are coarse:
+  - `CopyTo` / `MoveTo` of a file report once, when the object is done. A large object shows a long pause and then its whole size.
+  - `CopyTo` of a directory moves the count once per object, when that object is done. A few large objects show long pauses and then jumps.
+  - A copy to another driver or account passes through your process, and there the count moves as the bytes go (one report per block of up to 1 MiB).
 
 ## Not supported
 
