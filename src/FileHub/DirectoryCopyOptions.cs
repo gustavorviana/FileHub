@@ -7,6 +7,14 @@ namespace FileHub
     /// (<see cref="DirectoryEntry.CopyTo(DirectoryEntry, string, DirectoryCopyOptions)"/>
     /// and its asynchronous form).
     /// <para>
+    /// <b>Setting <see cref="Progress"/> can cost more.</b> Without it a
+    /// directory is copied the way its driver copies it by default. With it,
+    /// the driver first lists the whole directory one more time to know the
+    /// total, and a storage service that charges per request (Amazon S3,
+    /// Oracle Object Storage) charges for those requests. Set it when the
+    /// progress is going to be shown; leave it <c>null</c> otherwise.
+    /// </para>
+    /// <para>
     /// Every driver honors <see cref="Overwrite"/> and <see cref="Progress"/>.
     /// A driver can add its own options in a subclass, passed through the same
     /// parameter: the driver of the directory being copied reads the ones it
@@ -27,13 +35,35 @@ namespace FileHub
 
         /// <summary>
         /// Receives the bytes copied so far out of the bytes of the whole
-        /// directory, subdirectories included. <c>null</c> = no reports.
+        /// directory, subdirectories included. <c>null</c> (the default) = no
+        /// reports, and the copy is made the way the driver makes it by
+        /// default.
         /// <para>
-        /// The total is measured before the copy starts, by listing the
-        /// directory once more; without a sink that listing is not made. It is
-        /// the size the directory had at that moment: when files change
-        /// during the copy, the reports follow what is being copied, and the
-        /// last one always has the two numbers equal.
+        /// <b>Cost.</b> A sink makes the driver list the whole directory one
+        /// more time, before the copy starts, to measure the total. On a
+        /// service that charges per request those requests are charged, and
+        /// on a large directory they delay the start of the copy:
+        /// </para>
+        /// <list type="bullet">
+        /// <item><description>Amazon S3 and Oracle Object Storage, copy inside
+        /// the same account: one more listing of the prefix (on S3, one
+        /// <c>LIST</c> request per thousand objects).</description></item>
+        /// <item><description>Amazon S3 and Oracle Object Storage, copy to
+        /// another driver or account: one more listing of each directory of
+        /// the tree.</description></item>
+        /// <item><description>FTP: one more listing of each directory of the
+        /// tree. No charge, but more round trips.</description></item>
+        /// <item><description>Local and memory: the directory listings are
+        /// read once more. No requests.</description></item>
+        /// </list>
+        /// <para>
+        /// Without a sink none of that happens: the copy makes the same
+        /// requests as <see cref="DirectoryEntry.CopyTo(DirectoryEntry, string, bool)"/>.
+        /// </para>
+        /// <para>
+        /// The total is the size the directory had when it was measured: when
+        /// files change during the copy, the reports follow what is being
+        /// copied, and the last one always has the two numbers equal.
         /// </para>
         /// <para>
         /// A copy made by the storage service itself (same account, no bytes

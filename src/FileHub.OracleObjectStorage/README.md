@@ -40,6 +40,7 @@ Always `using` or register as a singleton — the hub owns the SDK HTTP client b
 - Pre-authenticated read URLs (`IUrlAccessible`).
 - Mutable, dirty-tracked metadata applied on the next write/copy.
 - Lazy stubs — `OpenFile(name, createIfNotExists: true)` and nested-path `CreateFile("a/b/c.txt")` minimize round-trips.
+- Directory copies with progress over the whole tree (`DirectoryCopyOptions.Progress`). **This costs more requests:** to know the total, the prefix is listed one more time before the copy starts (one listing per directory when the copy goes to another driver or account). Without `Progress` no extra request is made.
 
 ## Documentation
 

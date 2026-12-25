@@ -240,6 +240,11 @@ namespace FileHub
         /// <see cref="DirectoryCopyOptions.Overwrite"/> and
         /// <see cref="DirectoryCopyOptions.Progress"/> only.
         /// <para>
+        /// A progress sink can cost more: it makes the driver list the
+        /// directory one more time, which a storage service that charges per
+        /// request charges for. See <see cref="DirectoryCopyOptions.Progress"/>.
+        /// </para>
+        /// <para>
         /// Base implementation: the copy itself is
         /// <see cref="CopyTo(DirectoryEntry, string, bool)"/>, so whatever a
         /// driver checks and does there holds here too, and the progress sink

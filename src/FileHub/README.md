@@ -78,8 +78,17 @@ var progress = new Progress<TransferStatus>(s => Console.Write($"\r{s.PercentCom
 await directory.CopyToAsync(target, "copy", new DirectoryCopyOptions { Overwrite = true, Progress = progress }, cancellationToken);
 ```
 
+> **Progress can cost more.** Without `Progress`, a directory is copied the way its driver copies it by default. With `Progress`, the driver first lists the whole directory one more time to know the total. A storage service that charges per request (Amazon S3, Oracle Object Storage) charges for those requests, and on a large directory they delay the start of the copy. Set `Progress` when it is going to be shown; leave it unset otherwise.
+
+| Source | What `Progress` adds |
+|---|---|
+| Amazon S3, Oracle Object Storage (copy inside the same account) | one more listing of the prefix; on S3, one `LIST` request per thousand objects |
+| Amazon S3, Oracle Object Storage (copy to another driver or account) | one more listing of each directory of the tree |
+| FTP | one more listing of each directory of the tree; no charge, more round trips |
+| Local, memory | the directory listings are read once more; no requests |
+
 - The reports are about the whole directory, subdirectories included: bytes copied so far out of the bytes of every file.
-- The total is measured before the copy starts, by listing the directory once more (on S3, one more `LIST` request per thousand objects). Without a `Progress` that listing is not made.
+- The total is measured before the copy starts. Without a `Progress` nothing is measured, and the copy makes the same requests as the overload that takes `overwrite`.
 - The total is the size the directory had when the copy started. When files change during the copy the reports follow what is being copied, and the last one always has the two numbers equal.
 - A copy made by the storage service itself (S3 or OCI, same account) reports once per file, not per chunk.
 - Canceling stops the copy where it is. The files already copied stay in the destination: a directory copy is not undone.

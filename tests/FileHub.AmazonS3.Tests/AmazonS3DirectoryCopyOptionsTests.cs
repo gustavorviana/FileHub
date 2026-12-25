@@ -97,6 +97,30 @@ public class AmazonS3DirectoryCopyOptionsTests
         Assert.Equal(plain + 1, withSink);
     }
 
+    // What the documentation warns about: a sink makes the tree be listed
+    // twice instead of once when the copy streams to another driver.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Copy_IntoAnotherDriver_ListsTheTreeTwice_OnlyWhenThereIsASink(bool async)
+    {
+        async Task<int> ListingsOfACopy(DirectoryCopyOptions options)
+        {
+            var (hub, client) = NewHub();
+            using var _ = hub;
+            var source = NewTree(hub.Root);
+            var before = client.ListInvocationCount;
+            await Copy(async, source, new MemoryFileHub().Root, "copy", options);
+            return client.ListInvocationCount - before;
+        }
+
+        var plain = await ListingsOfACopy(new DirectoryCopyOptions());
+        var withSink = await ListingsOfACopy(new DirectoryCopyOptions { Progress = new RecordingProgress() });
+
+        Assert.True(plain > 0);
+        Assert.Equal(plain * 2, withSink);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

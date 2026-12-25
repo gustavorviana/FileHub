@@ -38,6 +38,7 @@ Always `using` or register as a singleton — the hub owns the AWSSDK HTTP clien
 - Presigned GET URLs via SigV4 (`IUrlAccessible`).
 - Mutable, dirty-tracked metadata (`Content-Type`, `StorageClass`, `ServerSideEncryption`, user-metadata tags) applied automatically on the next write/copy.
 - Lazy stubs — `OpenFile(name, createIfNotExists: true)` / `CreateFile("a/b/c.txt")` cost zero server calls until you actually write.
+- Directory copies with progress over the whole tree (`DirectoryCopyOptions.Progress`). **This costs more requests:** to know the total, the prefix is listed one more time before the copy starts (one `LIST` request per thousand objects; one listing per directory when the copy goes to another driver or account). Without `Progress` no extra request is made.
 
 ## Not supported
 
